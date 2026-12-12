@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Notes' own settings, recent files and session restore, kept under
-//! `~/.config/dev.lapinux.Notes/`. Nothing here is shared with other apps or
+//! Whisker's own settings, recent files and session restore, kept under
+//! `~/.config/dev.lapinux.Whisker/`. Nothing here is shared with other apps or
 //! desktops. The session file holds the user's own text: uninstalling never
 //! deletes it.
 
@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub const APP_ID: &str = "dev.lapinux.Notes";
+pub const APP_ID: &str = "dev.lapinux.Whisker";
 pub const MAX_RECENT: usize = 12;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
