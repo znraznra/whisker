@@ -1,6 +1,6 @@
 //! Printing: the text becomes a PDF (A4, a fixed-width font, page numbers),
 //! which is either saved ("Print to PDF") or handed to the print system
-//! (`lp`). Writing the PDF ourselves keeps Notes free of a print toolkit and
+//! (`lp`). Writing the PDF ourselves keeps Whisker free of a print toolkit and
 //! gives the same pages on every printer.
 //!
 //! Only the built-in Courier font is used, so letters outside Western

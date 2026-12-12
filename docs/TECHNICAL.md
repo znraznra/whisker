@@ -1,16 +1,22 @@
-# Notes
+# Whisker: technical reference
 
-[Back to the technical reference](../TECHNICAL.md)
+[Back to the README](../README.md)
 
-Notes (`lapin-ux-notes`, app ID `dev.lapinux.Notes`, "Lapin Notes" in About) is
-the text and code editor. Everything is local; nothing goes over the network.
+Whisker (package and program `whisker`, app ID `dev.lapinux.Whisker`) is the
+text and code editor of [Lapin UX](https://github.com/znraznra/lapin-ux). It
+began there as Notes (`znraznra/lapin-ux#224`) and moved here with its history. Everything is local; nothing goes over the network.
 It follows the user's light or dark theme.
 
 ## Shared code
 
-Only through `lapin-ux-ui`: a menu bar widget (`menu_bar`, `MenuItem`) with
-accelerators and screen reader names, and the existing `title_bar`. No fork
-patches are reused or added.
+`lapin-ux-core` (crash log) and `lapin-ux-ui` (`title_bar`, `nav_item`, the
+`a11y` helpers) come from Lapin UX, both pinned to one commit in `Cargo.toml`.
+The menu bar (`src/menu_bar.rs`: `menu_bar`, `MenuItem`, with shortcuts and
+screen reader names) was written for this editor and lives here.
+
+The package build (`packaging/arch/PKGBUILD`) applies Lapin UX's library
+patches (screen readers, text contrast, drag and drop) from that same commit in
+a private cargo home. A plain `cargo build` uses the libraries as published.
 
 ## What it does
 
@@ -30,7 +36,7 @@ patches are reused or added.
 - Syntax colours by extension (Language menu), auto-close, auto-indent,
   tab or space settings, comment toggle, line operations (duplicate, delete,
   move, join, split, sort, remove duplicates, trim, case).
-- Every encoding Notes knows is in the Encoding menu (convert, and "Reopen
+- Every encoding Whisker knows is in the Encoding menu (convert, and "Reopen
   with" for a file that was read wrongly) and every syntax in the Language
   menu. Long menus scroll.
 - Dropping files from the file manager onto the window opens them
@@ -47,17 +53,17 @@ patches are reused or added.
 
 ## Files
 
-`~/.config/dev.lapinux.Notes/settings.json`, `session.json`, `session.lock`.
+`~/.config/dev.lapinux.Whisker/settings.json`, `session.json`, `session.lock`.
 The session file holds the user's own text, so uninstalling never deletes it.
-Nothing Notes writes is shared with other apps or desktops, so nothing is added
-to `items()` in `tools/lapin-ux-uninstall`.
+Nothing Whisker writes is shared with other apps or desktops, so nothing needs
+an entry in `items()` in Lapin UX's `tools/lapin-ux-uninstall`.
 
-## Default editor, Lapin session only
+## Default editor
 
-`/etc/xdg/lapinux-mimeapps.list` is a desktop-specific mime list. It is read
-only when `XDG_CURRENT_DESKTOP` contains `LapinUX` (lower-cased to `lapinux`),
-and `~/.config/mimeapps.list` always wins, so a choice made by the user is never
-overwritten. Other desktops never read it, and no setting is written.
+This package makes Whisker the default editor nowhere. Lapin UX ships
+`/etc/xdg/lapinux-mimeapps.list`, a desktop-specific mime list read only when
+`XDG_CURRENT_DESKTOP` contains `LapinUX`, which names Whisker for text files.
+`~/.config/mimeapps.list` always wins over it, and other desktops never read it.
 
 ## Accessibility
 
