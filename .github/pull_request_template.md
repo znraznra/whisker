@@ -25,4 +25,4 @@ Refs #
 - [ ] `cargo build` and `cargo test` pass
 - [ ] Docs updated: the README if users will notice, and `docs/TECHNICAL.md` or the file for its area under `docs/technical/`
 - [ ] My wording describes what the thing does, without comparing it to another operating system (see CONTRIBUTING.md)
-- [ ] I read the [Code of Conduct](../CODE_OF_CONDUCT.md), and my change can be released under GPL-3.0-only
+- [ ] I read the [Code of Conduct](https://github.com/znraznra/whisker/blob/main/CODE_OF_CONDUCT.md), and my change can be released under GPL-3.0-only

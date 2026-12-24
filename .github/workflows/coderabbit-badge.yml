@@ -39,8 +39,10 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # A failed listing must stop the job here, so the old count stays.
+          prs=$(gh api --paginate "repos/$REPO/pulls?state=all&per_page=100" --jq '.[].number')
           total=0
-          for pr in $(gh api --paginate "repos/$REPO/pulls?state=all&per_page=100" --jq '.[].number'); do
+          for pr in $prs; do
             n=$(gh api --paginate "repos/$REPO/pulls/$pr/reviews?per_page=100" \
                   --jq '[.[] | select(.user.login == "coderabbitai[bot]")] | length' \
                 | awk '{ s += $1 } END { print s + 0 }')

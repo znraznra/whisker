@@ -10,6 +10,7 @@
   <img alt="Status: preview" src="https://img.shields.io/badge/status-preview-orange">
   <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-b7410e">
   <img alt="Platform: Arch Linux" src="https://img.shields.io/badge/platform-Arch%20Linux-1793d1">
+  <a href="https://raw.githubusercontent.com/znraznra/whisker/badges/coderabbit.json" title="The number of CodeRabbit reviews, as text"><img alt="Reviewed by CodeRabbit. The link opens the current number of reviews as text." src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fznraznra%2Fwhisker%2Fbadges%2Fcoderabbit.json"></a>
 </p>
 
 Whisker opens plain text and code in tabs, remembers what you left open (unsaved text included), and has the usual menus and shortcuts. Nothing goes over the network. It lives in its own repository so it can be updated apart from the rest of Lapin UX, and Lapin UX's `install.sh` installs it for you.
