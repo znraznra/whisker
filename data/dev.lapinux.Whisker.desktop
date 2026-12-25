@@ -1,11 +1,12 @@
 [Desktop Entry]
 Type=Application
-Name=Notes
+Name=Whisker
+GenericName=Text Editor
 Comment=Write and edit text and code
-Exec=lapin-ux-notes %F
+Exec=whisker %F
 Icon=accessories-text-editor
 Categories=Utility;TextEditor;Development;
-Keywords=text;editor;code;notepad;
+Keywords=text;editor;code;notepad;notes;
 MimeType=text/plain;text/markdown;text/x-csrc;text/x-chdr;text/x-c++src;text/x-python;text/x-shellscript;text/x-log;text/html;text/css;text/csv;text/xml;application/json;application/xml;application/x-shellscript;application/toml;application/yaml;
 StartupNotify=true
-StartupWMClass=dev.lapinux.Notes
+StartupWMClass=dev.lapinux.Whisker

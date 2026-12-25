@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Lapin Notes: a text and code editor. Everything stays on this computer.
+//! Whisker: a text and code editor. Everything stays on this computer.
 
 mod buffer;
 mod diff;
@@ -9,6 +9,7 @@ mod editor;
 mod encoding;
 mod lang;
 mod lineops;
+mod menu_bar;
 mod print;
 mod search;
 mod settings;
@@ -23,7 +24,7 @@ use cosmic::iced::keyboard::{key::Named, Event as KeyEvent, Key, Modifiers};
 use cosmic::iced::{Alignment, Length, Size, Subscription};
 use cosmic::widget::{self, button, column, container, row, text};
 use cosmic::{ApplicationExt, Core, Element};
-use lapin_ux_ui::MenuItem;
+use menu_bar::MenuItem;
 use tracing_subscriber::EnvFilter;
 
 use buffer::{Buffer, Pos};
@@ -93,7 +94,7 @@ mod tests {
 
     #[test]
     fn uri_list_decodes_paths_and_skips_the_rest() {
-        let dir = std::env::temp_dir().join(format!("lapin-notes-uri-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("whisker-uri-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("a b%c.txt");
         std::fs::write(&f, "x").unwrap();
@@ -155,7 +156,7 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<Option<SystemTime>, SaveFail>
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let existing = std::fs::metadata(&target).ok();
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = target.with_file_name(format!(".{name}.lapin-notes-{}.tmp", std::process::id()));
+    let tmp = target.with_file_name(format!(".{name}.whisker-{}.tmp", std::process::id()));
     let staged = (|| -> std::io::Result<()> {
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         f.write_all(bytes)?;
@@ -184,7 +185,7 @@ fn write_file_admin(path: &Path, bytes: &[u8]) -> Result<Option<SystemTime>, Sav
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let fail = |m: String| SaveFail { msg: m, denied: false, bytes: Vec::new() };
-    let tmp = std::env::temp_dir().join(format!("lapin-notes-{}.tmp", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("whisker-{}.tmp", std::process::id()));
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -1553,8 +1554,8 @@ impl App {
             }
             Cmd::About => {
                 self.prompt = Some(Prompt::Info(
-                    "About Lapin Notes".into(),
-                    "Notes is the text and code editor of Lapin UX. Everything stays on this computer: no network, no accounts.\n\nIts feature set takes inspiration from long-loved programmer's editors. See CREDITS.md for the libraries it uses.".into(),
+                    "About Whisker".into(),
+                    "Whisker is the text and code editor of Lapin UX. Everything stays on this computer: no network, no accounts.\n\nIts feature set takes inspiration from long-loved programmer's editors. See CREDITS.md for the libraries it uses.".into(),
                 ));
             }
             Cmd::Shortcuts => {
@@ -1693,7 +1694,7 @@ impl App {
 
     fn title(&self) -> String {
         let t = &self.tabs[self.active];
-        format!("{}{} - Notes", if t.buf.is_modified() { "* " } else { "" }, t.name())
+        format!("{}{} - Whisker", if t.buf.is_modified() { "* " } else { "" }, t.name())
     }
 }
 
@@ -1782,7 +1783,7 @@ impl cosmic::Application for App {
     }
 
     fn header_start(&self) -> Vec<Element<'_, Message>> {
-        vec![lapin_ux_ui::title_bar("accessories-text-editor", "Notes")]
+        vec![lapin_ux_ui::title_bar("accessories-text-editor", "Whisker")]
     }
 
     fn on_close_requested(&self, _id: cosmic::iced::window::Id) -> Option<Message> {
@@ -2543,9 +2544,9 @@ impl App {
         for (i, tab) in self.tabs.iter().enumerate() {
             window.push(MenuItem::check(tab.name(), i == self.active, Message::SelectTab(i)));
         }
-        let help = vec![it("Keyboard shortcuts", "", Shortcuts), it("About Lapin Notes", "", About)];
+        let help = vec![it("Keyboard shortcuts", "", Shortcuts), it("About Whisker", "", About)];
 
-        lapin_ux_ui::menu_bar(
+        menu_bar::menu_bar(
             vec![
                 ("File".into(), file),
                 ("Edit".into(), edit),
@@ -2771,7 +2772,7 @@ impl App {
 }
 
 fn main() -> cosmic::iced::Result {
-    lapin_ux_core::crash::install("lapin-ux-notes");
+    lapin_ux_core::crash::install("whisker");
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
         .log_internal_errors(false)
