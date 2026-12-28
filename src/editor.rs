@@ -49,6 +49,10 @@ pub struct Cfg {
     pub line_numbers: bool,
     pub hl_line: bool,
     pub eol_text: &'static str,
+    pub scheme: String,
+    pub styles: std::collections::BTreeMap<String, String>,
+    pub font_family: String,
+    pub line_height: f32,
 }
 
 pub struct Editor<'a, M> {
@@ -77,6 +81,7 @@ pub struct Editor<'a, M> {
 struct State {
     cell_w: f32,
     size_font: f32,
+    family: String,
     reported: (usize, usize, u32),
     dragging: bool,
     mm_drag: bool,
@@ -88,8 +93,23 @@ struct State {
 
 const MM_W: f32 = 100.0;
 
-fn line_h(font: f32) -> f32 {
-    (font * 1.4).round()
+fn line_h(font: f32, factor: f32) -> f32 {
+    (font * factor).round().max(font)
+}
+
+/// The editor font: the named family, or the system monospace font.
+pub fn font_named(name: &str) -> Font {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static NAMES: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
+    let name = name.trim();
+    if name.is_empty() {
+        return Font::MONOSPACE;
+    }
+    let mut map = NAMES.get_or_init(Default::default).lock().unwrap();
+    // The font API wants a 'static name; each distinct name is kept once.
+    let s: &'static str = *map.entry(name.to_string()).or_insert_with(|| Box::leak(name.to_string().into_boxed_str()));
+    Font::with_name(s)
 }
 
 impl<'a, M> Editor<'a, M> {
@@ -123,14 +143,14 @@ fn color((r, g, b): (u8, u8, u8)) -> Color {
     Color::from_rgb8(r, g, b)
 }
 
-fn measure(renderer: &Renderer, font: f32) -> f32 {
+fn measure(renderer: &Renderer, font: f32, family: &str) -> f32 {
     use cosmic::iced::core::text::Paragraph;
     let p = <Renderer as text::Renderer>::Paragraph::with_text(text::Text {
         content: "0000000000",
         bounds: Size::new(f32::INFINITY, f32::INFINITY),
         size: Pixels(font),
         line_height: text::LineHeight::default(),
-        font: Font::MONOSPACE,
+        font: font_named(family),
         align_x: text::Alignment::Default,
         align_y: cosmic::iced::alignment::Vertical::Top,
         shaping: text::Shaping::Advanced,
@@ -154,9 +174,10 @@ impl<'a, M> Widget<M, Theme, Renderer> for Editor<'a, M> {
 
     fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
         let st = tree.state.downcast_mut::<State>();
-        if st.size_font != self.cfg.font_size || st.cell_w == 0.0 {
-            st.cell_w = measure(renderer, self.cfg.font_size);
+        if st.size_font != self.cfg.font_size || st.family != self.cfg.font_family || st.cell_w == 0.0 {
+            st.cell_w = measure(renderer, self.cfg.font_size, &self.cfg.font_family);
             st.size_font = self.cfg.font_size;
+            st.family = self.cfg.font_family.clone();
         }
         layout::Node::new(limits.max())
     }
@@ -174,7 +195,7 @@ impl<'a, M> Widget<M, Theme, Renderer> for Editor<'a, M> {
     ) {
         let st = tree.state.downcast_mut::<State>();
         let b = layout.bounds();
-        let lh = line_h(self.cfg.font_size);
+        let lh = line_h(self.cfg.font_size, self.cfg.line_height);
         let gutter = self.gutter_cells() as f32 * st.cell_w;
         let mm = if self.minimap { MM_W } else { 0.0 };
         let cols = (((b.width - gutter - mm) / st.cell_w).floor().max(1.0)) as usize;
@@ -295,21 +316,25 @@ impl<'a, M> Widget<M, Theme, Renderer> for Editor<'a, M> {
         let c = theme.cosmic();
         let dark = c.is_dark;
         let mut hl = self.hl.borrow_mut();
-        if hl.is_dark() != dark {
-            *hl = Highlighter::new(&hl.lang().to_string(), dark);
+        if hl.is_dark() != dark || hl.scheme() != self.cfg.scheme || *hl.styles() != self.cfg.styles {
+            *hl = Highlighter::with_scheme(&hl.lang().to_string(), dark, &self.cfg.scheme, &self.cfg.styles);
         }
         let fg = color(hl.fg);
-        let bg: Color = c.bg_color().into();
+        let bg: Color = hl.bg.map(color).unwrap_or_else(|| c.bg_color().into());
         let faint = Color { a: 0.5, ..fg };
         let sel_bg: Color = Color { a: 0.35, ..Color::from(c.accent.base) };
         let cur_bg = Color { a: 0.07, ..fg };
-        let gutter_bg: Color = c.primary(false).base.into();
+        let gutter_bg: Color = if hl.bg.is_some() {
+            Color { r: bg.r + (fg.r - bg.r) * 0.06, g: bg.g + (fg.g - bg.g) * 0.06, b: bg.b + (fg.b - bg.b) * 0.06, a: 1.0 }
+        } else {
+            c.primary(false).base.into()
+        };
 
-        let lh = line_h(self.cfg.font_size);
+        let lh = line_h(self.cfg.font_size, self.cfg.line_height);
         let cw = st.cell_w;
         let gutter = self.gutter_cells() as f32 * cw;
         let tab = self.cfg.tab;
-        let font = Font::MONOSPACE;
+        let font = font_named(&self.cfg.font_family);
         let size = Pixels(self.cfg.font_size);
 
         renderer.fill_quad(renderer::Quad { bounds: b, border: Border::default(), ..Default::default() }, bg);

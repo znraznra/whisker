@@ -321,6 +321,31 @@ impl Tab {
 
 // ---------------------------------------------------------------- messages
 
+/// Entries of the right-click menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CtxAction {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+impl cosmic::widget::menu::Action for CtxAction {
+    type Message = Message;
+    fn message(&self) -> Message {
+        Message::Cmd(match self {
+            CtxAction::Undo => Cmd::Undo,
+            CtxAction::Redo => Cmd::Redo,
+            CtxAction::Cut => Cmd::Cut,
+            CtxAction::Copy => Cmd::Copy,
+            CtxAction::Paste => Cmd::Paste,
+            CtxAction::SelectAll => Cmd::SelectAll,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Cmd {
     New,
@@ -380,6 +405,8 @@ enum Cmd {
     ReopenEnc(Enc),
     ConvertEol(Eol),
     SetLang(String),
+    SetScheme(String),
+    Appearance,
     UseSpaces(bool),
     TabWidth(usize),
     AutoClose,
@@ -413,6 +440,7 @@ enum Message {
     Ed(Ev),
     Menu(Option<usize>),
     Cmd(Cmd),
+    Surface(cosmic::surface::Action<Message>),
     SelectTab(usize),
     /// The press (not the release) on a tab, which arms the drag to reorder.
     ArmDrag(usize),
@@ -443,6 +471,9 @@ enum Message {
     FindText(String),
     ReplText(String),
     GotoText(String),
+    FontFamily(String),
+    LineHeight(String),
+    StyleColor(&'static str, String),
     FilesText(String),
     FilesFilter(String),
     ToggleCase,
@@ -476,6 +507,7 @@ enum Panel {
     Outline,
     Complete,
     Print,
+    Appearance,
 }
 
 enum Prompt {
@@ -519,6 +551,7 @@ struct App {
     last_session: Vec<(u64, u64)>,
     find_id: widget::Id,
     goto_id: widget::Id,
+    line_height_text: String,
     files_id: widget::Id,
 }
 
@@ -534,8 +567,8 @@ fn complete_prefix(t: &Tab) -> (Pos, String) {
     (Pos::new(c.line, a), line[a..end].iter().collect())
 }
 
-fn line_h(font: f32) -> f32 {
-    (font * 1.4).round()
+fn line_h(font: f32, factor: f32) -> f32 {
+    (font * factor).round().max(font)
 }
 
 fn clip_write(s: String) -> Task<Message> {
@@ -574,6 +607,10 @@ impl App {
             line_numbers: self.settings.line_numbers,
             hl_line: self.settings.hl_line,
             eol_text: eol_short(t.eol),
+            scheme: self.settings.scheme.clone(),
+            styles: self.settings.styles.clone(),
+            font_family: self.settings.font_family.clone(),
+            line_height: self.settings.line_height,
         }
     }
 
@@ -604,12 +641,12 @@ impl App {
     }
 
     fn max_scroll(&self, t: &Tab) -> f32 {
-        let lh = line_h(self.settings.font_size);
+        let lh = line_h(self.settings.font_size, self.settings.line_height);
         (t.rows.len().saturating_sub(1)) as f32 * lh
     }
 
     fn ensure_visible(&mut self) {
-        let lh = line_h(self.settings.font_size);
+        let lh = line_h(self.settings.font_size, self.settings.line_height);
         let (cols, vrows, cw) = self.vp;
         let wrap = self.settings.wrap;
         let t = &mut self.tabs[self.active];
@@ -1276,7 +1313,7 @@ impl App {
             Panel::Find | Panel::Replace => self.find_id.clone(),
             Panel::Goto => self.goto_id.clone(),
             Panel::Files => self.files_id.clone(),
-            Panel::Print | Panel::None | Panel::Outline | Panel::Complete => return Task::none(),
+            Panel::Print | Panel::None | Panel::Outline | Panel::Complete | Panel::Appearance => return Task::none(),
         };
         let sel = self.tabs[self.active].buf.selected_text();
         if matches!(p, Panel::Find | Panel::Replace) && !sel.is_empty() && !sel.contains('\n') {
@@ -1466,6 +1503,10 @@ impl App {
             }),
             Cmd::Find => tasks.push(self.open_panel(Panel::Find)),
             Cmd::Replace => tasks.push(self.open_panel(Panel::Replace)),
+            Cmd::Appearance => {
+                self.line_height_text = format!("{}", self.settings.line_height);
+                tasks.push(self.open_panel(Panel::Appearance));
+            }
             Cmd::Goto => tasks.push(self.open_panel(Panel::Goto)),
             Cmd::Files => tasks.push(self.open_panel(Panel::Files)),
             Cmd::Outline => tasks.push(self.open_panel(Panel::Outline)),
@@ -1502,6 +1543,7 @@ impl App {
                 }
             }
             Cmd::ConvertEol(e) => self.tabs[self.active].eol = e,
+            Cmd::SetScheme(n) => self.settings.scheme = n,
             Cmd::SetLang(l) => self.tabs[self.active].set_lang(&l),
             Cmd::UseSpaces(on) => {
                 self.settings.use_spaces = on;
@@ -1745,6 +1787,7 @@ impl cosmic::Application for App {
             last_session: Vec::new(),
             find_id: widget::Id::unique(),
             goto_id: widget::Id::unique(),
+            line_height_text: String::new(),
             files_id: widget::Id::unique(),
         };
         if app.lock.is_some() {
@@ -1823,6 +1866,7 @@ impl cosmic::Application for App {
                 tasks.push(self.cmd(c));
                 follow = true;
             }
+            Message::Surface(a) => return cosmic::task::message(cosmic::Action::Surface(a)),
             Message::Menu(m) => self.menu = m,
             Message::Ed(ev) => {
                 self.menu = None;
@@ -1871,7 +1915,7 @@ impl cosmic::Application for App {
                         }
                     }
                     Ev::Minimap(row) => {
-                        let lh = line_h(self.settings.font_size);
+                        let lh = line_h(self.settings.font_size, self.settings.line_height);
                         let vrows = self.vp.1;
                         let max = self.max_scroll(&self.tabs[self.active]);
                         let t = &mut self.tabs[self.active];
@@ -2140,6 +2184,21 @@ impl cosmic::Application for App {
             }
             Message::ReplText(s) => self.repl = s,
             Message::GotoText(s) => self.goto = s,
+            Message::FontFamily(s) => self.settings.font_family = s,
+            Message::LineHeight(s) => {
+                if let Ok(v) = s.trim().parse::<f32>() {
+                    self.settings.line_height = v;
+                    self.settings.clamp();
+                }
+                self.line_height_text = s;
+            }
+            Message::StyleColor(k, v) => {
+                if v.trim().is_empty() {
+                    self.settings.styles.remove(k);
+                } else {
+                    self.settings.styles.insert(k.to_string(), v);
+                }
+            }
             Message::FilesText(s) => self.files_text = s,
             Message::FilesFilter(s) => self.files_filter = s,
             Message::ToggleCase => {
@@ -2365,6 +2424,23 @@ impl cosmic::Application for App {
         if let Some(p) = self.panel_view() {
             col = col.push(p);
         }
+        let ctx = {
+            use cosmic::widget::menu::{items, Item};
+            Some(items(
+                &std::collections::HashMap::new(),
+                vec![
+                    Item::Button("Undo", None, CtxAction::Undo),
+                    Item::Button("Redo", None, CtxAction::Redo),
+                    Item::Divider,
+                    Item::Button("Cut", None, CtxAction::Cut),
+                    Item::Button("Copy", None, CtxAction::Copy),
+                    Item::Button("Paste", None, CtxAction::Paste),
+                    Item::Divider,
+                    Item::Button("Select all", None, CtxAction::SelectAll),
+                ],
+            ))
+        };
+        let ed = widget::context_menu(ed, ctx).on_surface_action(Message::Surface);
         col = col.push(lapin_ux_ui::a11y::group("Text editor", ed));
         col = col.push(self.status_bar());
         let body = container(col).width(Length::Fill).height(Length::Fill);
@@ -2520,7 +2596,14 @@ impl App {
             sep(),
             ck("Auto-close brackets and quotes", s.auto_close, AutoClose),
             ck("Auto-indent", s.auto_indent, AutoIndent),
+            sep(),
+            it("Appearance\u{2026}", "", Appearance),
+            ck("Colour scheme: follow light/dark", s.scheme.is_empty(), SetScheme(String::new())),
         ];
+        let mut settings_menu = settings_menu;
+        for n in lang::scheme_names() {
+            settings_menu.push(ck(&format!("Colour scheme: {n}"), s.scheme == n, SetScheme(n.clone())));
+        }
         let tools = vec![
             it("Sort lines ascending", "", Sort(0)),
             it("Sort lines descending", "", Sort(1)),
@@ -2565,7 +2648,7 @@ impl App {
     }
 
     fn tab_strip(&self) -> Element<'_, Message> {
-        let mut r = row::with_capacity(self.tabs.len()).spacing(2).align_y(Alignment::Center).padding([2, 8]);
+        let mut r = row::with_capacity(self.tabs.len() + 1).spacing(2).align_y(Alignment::Center).padding([2, 8]);
         for (i, t) in self.tabs.iter().enumerate() {
             let dot = if t.buf.is_modified() { "\u{25CF} " } else { "" };
             // The button fires on release, so the press is read from an area
@@ -2588,6 +2671,7 @@ impl App {
             }
             r = r.push(area);
         }
+        r = r.push(button::icon(widget::icon::from_name("list-add-symbolic").size(14)).name("New tab").padding(4).on_press(Message::Cmd(Cmd::New)));
         lapin_ux_ui::a11y::group("Open files", r)
     }
 
@@ -2627,6 +2711,24 @@ impl App {
                             .push(button::standard("Replace all").on_press(Message::ReplaceAll)),
                     );
                 }
+            }
+            Panel::Appearance => {
+                c = c.push(
+                    row::with_capacity(5)
+                        .spacing(4)
+                        .align_y(Alignment::Center)
+                        .push(text::body("Font"))
+                        .push(widget::text_input("System monospace", &self.settings.font_family).on_input(Message::FontFamily).width(Length::Fill))
+                        .push(text::body("Line height"))
+                        .push(widget::text_input("1.4", &self.line_height_text).on_input(Message::LineHeight).width(70))
+                        .push(button::icon(widget::icon::from_name("window-close-symbolic").size(14)).name("Close appearance").on_press(Message::ClosePanel)),
+                );
+                let mut colours = row::with_capacity(6).spacing(8).align_y(Alignment::Center);
+                for (k, _) in lang::STYLE_CLASSES {
+                    let cur = self.settings.styles.get(k).cloned().unwrap_or_default();
+                    colours = colours.push(text::body(k)).push(widget::text_input("#rrggbb", cur).on_input(move |v| Message::StyleColor(k, v)).width(90));
+                }
+                c = c.push(colours);
             }
             Panel::Goto => {
                 c = c.push(
