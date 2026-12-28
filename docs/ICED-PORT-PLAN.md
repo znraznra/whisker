@@ -49,12 +49,14 @@ Each phase is one pull request, with `Refs #N` for the issues it touches.
 
 - Decide the home of the shim crates (Leapy's repository, a new shared one, or a
   copy), and the shared Lapin colours.
-- Find how Lapin UX tells an app it is in a Lapin session. Burrow uses the
-  `LAPIN_UX_TERMINAL=1` variable today; Whisker needs the real check, and an
-  override for testing it elsewhere.
+- Lapin session check: Lapin UX's own mime list is read only when
+  `XDG_CURRENT_DESKTOP` contains `LapinUX` (see "Default editor" in
+  `docs/TECHNICAL.md`), so Whisker uses the same test. Burrow's
+  `LAPIN_UX_TERMINAL=1` is a separate override; Whisker needs one too
+  (name to be decided) so the Lapin look can be tried on other desktops.
 - Add `TESTING.md` sections per system.
 
-Done when: the open questions below are answered and written down.
+Done when: the remaining open questions below are answered and written down.
 
 ### Phase 1: build on the shim, beside libcosmic
 
@@ -149,6 +151,12 @@ hardware.
 - **The editor widget.** Phase 2 is the largest and least predictable.
 - **One binary means the main system carries every regression.** The feature
   switch in phase 1 keeps libcosmic as the default until phase 5.
+- **Newer libcosmic-only widgets.** The editor's right-click menu uses
+  libcosmic's `context_menu`, `menu::items` and `surface::Action`, which Leapy's
+  shim does not cover. It needs an iced overlay of its own, in phase 2 or 3.
+- **Icons from the desktop's icon theme.** The tab strip's "+" button uses
+  `list-add-symbolic`, which another desktop or Windows may not have. Bundle the
+  few icons Whisker needs, as Burrow plans to.
 - **iced is pinned at 0.14.** Moving later means redoing phase 2's work.
 - **Two ports of one design.** Burrow and Whisker both plan an iced port with
   Lapin colours. Without a shared crate, the looks can drift.
@@ -156,7 +164,8 @@ hardware.
 ## Open questions
 
 1. Where do the shared shim crates live?
-2. How does an app detect a Lapin session, and what overrides it for testing?
+2. What is the override variable for the Lapin look outside a Lapin session?
+   (Detection itself is settled: `XDG_CURRENT_DESKTOP` contains `LapinUX`.)
 3. Does macOS use the global menu bar or one in the window?
 4. Does `lapin-ux-core` stay as a dependency, or is the crash log copied?
 5. Is the file chooser `rfd` everywhere, or `ashpd` on Linux?
