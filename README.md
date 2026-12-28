@@ -67,6 +67,7 @@ A plain `cargo build` uses the libraries as published. The package build also ap
 | | |
 |---|---|
 | [Technical reference](docs/TECHNICAL.md) | How the editor is built |
+| [Iced port plan](docs/ICED-PORT-PLAN.md) | The planned move off libcosmic, so one binary runs on any system |
 | [Work log](docs/WORKLOG.md) | The days it was worked on |
 | [Testing](TESTING.md) | How to check a change before a pull request |
 | [Credits](CREDITS.md) | Third-party parts and trademarks |
