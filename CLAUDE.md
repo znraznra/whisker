@@ -69,3 +69,8 @@ is not pitched as a copy of any other operating system.
 - A local build uses your machine's `makepkg` flags, so never publish one.
 - Printing, file dialogs, drag and drop and `pkexec` can't be checked by a
   build. List what to retest.
+
+<!-- claude-reflect: learned rules (saved from the band; edit freely) -->
+## Learned rules
+- Use Lapin UX's title bar and navigation on Lapin UX, the native windowing system's elsewhere, and keep light/dark following and Burrow/Leapy design language.
+<!-- end claude-reflect -->
