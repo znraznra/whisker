@@ -23,6 +23,7 @@ Whisker opens plain text and code in tabs, remembers what you left open (unsaved
 - **Find and replace.** Regular expressions, match case, whole word, mark all, Find in Files, Go to line.
 - **Encodings and line endings.** UTF-8 with or without BOM, UTF-16 and legacy code pages, detected on open and convertible. LF, CRLF and CR.
 - **Code.** Syntax colours, folding, bracket matching, auto-indent, comment toggle, line operations, multiple carets and column selection, bookmarks, minimap, function list, word completion.
+- **Make it yours.** Pick a colour scheme or follow light and dark, set the font, line height and the colour of comments, strings, keywords, numbers, functions and types (Settings, Appearance).
 - **Extras.** Compare two tabs, hex dump, print, Save as PDF, Save as administrator.
 - Follows the system's light or dark theme.
 
