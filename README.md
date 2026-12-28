@@ -25,6 +25,7 @@ Whisker opens plain text and code in tabs, remembers what you left open (unsaved
 - **Code.** Syntax colours, folding, bracket matching, auto-indent, comment toggle, line operations, multiple carets and column selection, bookmarks, minimap, function list, word completion.
 - **Make it yours.** Pick a colour scheme or follow light and dark, set the font, line height and the colour of comments, strings, keywords, numbers, functions and types (Settings, Appearance).
 - **Extras.** Compare two tabs, hex dump, print, Save as PDF, Save as administrator.
+- **Right-click menu** in the editor (undo, redo, cut, copy, paste, select all) and a "+" button for a new tab.
 - Follows the system's light or dark theme.
 
 ## Quick start

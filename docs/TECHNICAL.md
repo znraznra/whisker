@@ -80,6 +80,15 @@ custom widget and is not exposed to screen readers yet.
 - Compare with next tab: `diff.rs` marks added, removed and changed lines in
   the gutter of both tabs; Clear comparison removes the marks.
 - Hex dump in new tab and Hex dump back to text, via `hex.rs` (8 MB limit).
+- Colour scheme (Settings menu): `Settings::scheme` holds the name of one of
+  syntect's built-in themes (`lang::scheme_names()`); empty follows light and
+  dark. The editor takes the scheme's background and foreground, and the gutter
+  is the background mixed 6% toward the foreground. Unknown names fall back to
+  light and dark.
+- Right-click menu in the editor: Undo, Redo, Cut, Copy, Paste, Select all
+  (`CtxAction` in `main.rs`, libcosmic's `context_menu`).
+- A "+" button at the end of the tab strip opens a new tab (icon
+  `list-add-symbolic`, from the desktop's icon theme).
 
 ## Not in this release
 

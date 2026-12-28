@@ -22,3 +22,6 @@ cd packaging/arch && makepkg -f
 4. Open a file owned by root and use Save as administrator.
 5. Print to a printer, and Save as PDF. Drop a file on the window. Drag a tab to a new place. Pick entries far down the Encoding and Language menus.
 6. Inside a Lapin UX session, double-click a `.txt` file in the file manager: Whisker opens it. In another desktop, that desktop's own editor still opens it.
+7. Settings: pick a colour scheme. The text, background and line numbers change at once, and it is kept after a restart. "Follow light/dark" goes back to the system's choice, and switching the system between light and dark changes the editor.
+8. Right-click in the editor: Undo, Redo, Cut, Copy, Paste and Select all work, and the menu closes on a click elsewhere. Click the "+" at the end of the tab strip: a new tab opens, and the icon shows.
+9. Open the Encoding, Language and Settings menus: each is 290 px wide, scrolls when long, and stays on screen.
