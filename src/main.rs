@@ -406,7 +406,7 @@ enum Cmd {
     ConvertEol(Eol),
     SetLang(String),
     SetScheme(String),
-    Appearance,
+    Preferences,
     UseSpaces(bool),
     TabWidth(usize),
     AutoClose,
@@ -471,6 +471,9 @@ enum Message {
     FindText(String),
     ReplText(String),
     GotoText(String),
+    PrefsOpened(cosmic::iced::window::Id),
+    PrefsPage(PrefPage),
+    ClosePrefs,
     FontFamily(String),
     LineHeight(String),
     StyleColor(&'static str, String),
@@ -498,6 +501,12 @@ enum Message {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+enum PrefPage {
+    Appearance,
+    Editor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Panel {
     None,
     Find,
@@ -507,7 +516,6 @@ enum Panel {
     Outline,
     Complete,
     Print,
-    Appearance,
 }
 
 enum Prompt {
@@ -552,6 +560,8 @@ struct App {
     find_id: widget::Id,
     goto_id: widget::Id,
     line_height_text: String,
+    /// The Preferences window and the page it shows.
+    prefs: Option<(cosmic::iced::window::Id, PrefPage)>,
     files_id: widget::Id,
 }
 
@@ -1313,7 +1323,7 @@ impl App {
             Panel::Find | Panel::Replace => self.find_id.clone(),
             Panel::Goto => self.goto_id.clone(),
             Panel::Files => self.files_id.clone(),
-            Panel::Print | Panel::None | Panel::Outline | Panel::Complete | Panel::Appearance => return Task::none(),
+            Panel::Print | Panel::None | Panel::Outline | Panel::Complete => return Task::none(),
         };
         let sel = self.tabs[self.active].buf.selected_text();
         if matches!(p, Panel::Find | Panel::Replace) && !sel.is_empty() && !sel.contains('\n') {
@@ -1503,9 +1513,20 @@ impl App {
             }),
             Cmd::Find => tasks.push(self.open_panel(Panel::Find)),
             Cmd::Replace => tasks.push(self.open_panel(Panel::Replace)),
-            Cmd::Appearance => {
-                self.line_height_text = format!("{}", self.settings.line_height);
-                tasks.push(self.open_panel(Panel::Appearance));
+            Cmd::Preferences => {
+                if let Some((id, _)) = self.prefs {
+                    tasks.push(cosmic::iced::window::gain_focus(id));
+                } else {
+                    self.line_height_text = format!("{}", self.settings.line_height);
+                    let (id, open) = cosmic::iced::window::open(cosmic::iced::window::Settings {
+                        size: cosmic::iced::Size::new(780.0, 560.0),
+                        min_size: Some(cosmic::iced::Size::new(560.0, 400.0)),
+                        exit_on_close_request: false,
+                        ..Default::default()
+                    });
+                    self.prefs = Some((id, PrefPage::Appearance));
+                    tasks.push(open.map(|id| cosmic::Action::App(Message::PrefsOpened(id))));
+                }
             }
             Cmd::Goto => tasks.push(self.open_panel(Panel::Goto)),
             Cmd::Files => tasks.push(self.open_panel(Panel::Files)),
@@ -1628,6 +1649,7 @@ impl App {
                     ("o", _) => Some(Cmd::Open),
                     ("n", false) => Some(Cmd::New),
                     ("n", true) => Some(Cmd::NewWindow),
+                    (",", _) => Some(Cmd::Preferences),
                     ("w", _) => Some(Cmd::CloseTab),
                     ("z", false) => Some(Cmd::Undo),
                     ("z", true) | ("y", _) => Some(Cmd::Redo),
@@ -1788,6 +1810,7 @@ impl cosmic::Application for App {
             find_id: widget::Id::unique(),
             goto_id: widget::Id::unique(),
             line_height_text: String::new(),
+            prefs: None,
             files_id: widget::Id::unique(),
         };
         if app.lock.is_some() {
@@ -1829,8 +1852,19 @@ impl cosmic::Application for App {
         vec![lapin_ux_ui::title_bar("accessories-text-editor", "Whisker")]
     }
 
-    fn on_close_requested(&self, _id: cosmic::iced::window::Id) -> Option<Message> {
-        Some(Message::CloseWindow)
+    fn on_close_requested(&self, id: cosmic::iced::window::Id) -> Option<Message> {
+        if self.prefs.is_some_and(|(p, _)| p == id) {
+            Some(Message::ClosePrefs)
+        } else {
+            Some(Message::CloseWindow)
+        }
+    }
+
+    fn view_window(&self, id: cosmic::iced::window::Id) -> Element<'_, Message> {
+        match self.prefs {
+            Some((p, page)) if p == id => self.prefs_view(page),
+            _ => self.view(),
+        }
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -2184,6 +2218,17 @@ impl cosmic::Application for App {
             }
             Message::ReplText(s) => self.repl = s,
             Message::GotoText(s) => self.goto = s,
+            Message::PrefsOpened(id) => tasks.push(self.set_window_title("Preferences - Whisker".into(), id)),
+            Message::PrefsPage(p) => {
+                if let Some((_, page)) = self.prefs.as_mut() {
+                    *page = p;
+                }
+            }
+            Message::ClosePrefs => {
+                if let Some((id, _)) = self.prefs.take() {
+                    tasks.push(cosmic::iced::window::close(id));
+                }
+            }
             Message::FontFamily(s) => self.settings.font_family = s,
             Message::LineHeight(s) => {
                 if let Ok(v) = s.trim().parse::<f32>() {
@@ -2587,6 +2632,8 @@ impl App {
             .collect();
 
         let settings_menu = vec![
+            it("Preferences\u{2026}", "Ctrl+,", Preferences),
+            sep(),
             ck("Indent with spaces", s.use_spaces, UseSpaces(true)),
             ck("Indent with tabs", !s.use_spaces, UseSpaces(false)),
             sep(),
@@ -2597,13 +2644,7 @@ impl App {
             ck("Auto-close brackets and quotes", s.auto_close, AutoClose),
             ck("Auto-indent", s.auto_indent, AutoIndent),
             sep(),
-            it("Appearance\u{2026}", "", Appearance),
-            ck("Colour scheme: follow light/dark", s.scheme.is_empty(), SetScheme(String::new())),
         ];
-        let mut settings_menu = settings_menu;
-        for n in lang::scheme_names() {
-            settings_menu.push(ck(&format!("Colour scheme: {n}"), s.scheme == n, SetScheme(n.clone())));
-        }
         let tools = vec![
             it("Sort lines ascending", "", Sort(0)),
             it("Sort lines descending", "", Sort(1)),
@@ -2675,6 +2716,103 @@ impl App {
         lapin_ux_ui::a11y::group("Open files", r)
     }
 
+    fn prefs_view(&self, page: PrefPage) -> Element<'_, Message> {
+        let st = &self.settings;
+        let nav = |label: &'static str, p: PrefPage| -> Element<'_, Message> {
+            button::custom(text::body(label)).width(Length::Fill).padding([6, 12]).class(lapin_ux_ui::nav_item(page == p)).on_press(Message::PrefsPage(p)).into()
+        };
+        let side = column::with_capacity(2).spacing(2).padding(8).width(180).push(nav("Appearance", PrefPage::Appearance)).push(nav("Editor", PrefPage::Editor));
+        let line = |label: &'static str, ctl: Element<'static, Message>| -> Element<'static, Message> {
+            row::with_capacity(2).spacing(12).align_y(Alignment::Center).push(container(text::body(label)).width(Length::Fill)).push(ctl).into()
+        };
+        let switch = |label: &'static str, on: bool, c: Cmd| -> Element<'static, Message> {
+            line(label, widget::toggler(on).on_toggle(move |_| Message::Cmd(c.clone())).into())
+        };
+        let mut body = column::with_capacity(16).spacing(12).padding(20).width(Length::Fill);
+        match page {
+            PrefPage::Appearance => {
+                body = body.push(text::title4("Appearance"));
+                body = body.push(text::heading("Colour scheme"));
+                let mut schemes = column::with_capacity(10).spacing(2);
+                let mut names = vec![String::new()];
+                names.extend(lang::scheme_names());
+                for n in names {
+                    let label = if n.is_empty() { "Follow light and dark".to_string() } else { n.clone() };
+                    let on = st.scheme == n;
+                    schemes = schemes.push(
+                        button::custom(text::body(label)).width(Length::Fill).padding([4, 10]).class(lapin_ux_ui::nav_item(on)).on_press(Message::Cmd(Cmd::SetScheme(n))),
+                    );
+                }
+                body = body.push(schemes);
+                body = body.push(text::heading("Font"));
+                body = body.push(line("Family (empty: system monospace)", widget::text_input("System monospace", st.font_family.clone()).on_input(Message::FontFamily).width(220).into()));
+                body = body.push(line(
+                    "Size",
+                    row::with_capacity(3)
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                        .push(button::standard("\u{2212}").on_press(Message::Cmd(Cmd::ZoomOut)))
+                        .push(text::body(format!("{}", st.font_size)))
+                        .push(button::standard("+").on_press(Message::Cmd(Cmd::ZoomIn)))
+                        .into(),
+                ));
+                body = body.push(line("Line height (1.0 to 2.5)", widget::text_input("1.4", self.line_height_text.clone()).on_input(Message::LineHeight).width(90).into()));
+                body = body.push(text::heading("Token colours"));
+                for (k, _) in lang::STYLE_CLASSES {
+                    let cur = st.styles.get(k).cloned().unwrap_or_default();
+                    let swatch: Element<'static, Message> = match lang::parse_hex(&cur) {
+                        Some((r, g, b)) => container(widget::Space::new().width(18).height(18))
+                            .class(cosmic::theme::Container::custom(move |_| cosmic::widget::container::Style {
+                                background: Some(cosmic::iced::Background::Color(cosmic::iced::Color::from_rgb8(r, g, b))),
+                                border: cosmic::iced::Border { radius: 4.0.into(), ..Default::default() },
+                                ..Default::default()
+                            }))
+                            .into(),
+                        None => widget::Space::new().width(18).height(18).into(),
+                    };
+                    body = body.push(line(
+                        match k {
+                            "comment" => "Comments",
+                            "string" => "Strings",
+                            "keyword" => "Keywords",
+                            "number" => "Numbers",
+                            "function" => "Functions",
+                            _ => "Types",
+                        },
+                        row::with_capacity(2)
+                            .spacing(8)
+                            .align_y(Alignment::Center)
+                            .push(swatch)
+                            .push(widget::text_input("#rrggbb (empty: scheme default)", cur).on_input(move |v| Message::StyleColor(k, v)).width(220))
+                            .into(),
+                    ));
+                }
+            }
+            PrefPage::Editor => {
+                body = body.push(text::title4("Editor"));
+                body = body.push(switch("Indent with spaces", st.use_spaces, Cmd::UseSpaces(!st.use_spaces)));
+                let mut widths = row::with_capacity(3).spacing(4);
+                for w in [2usize, 4, 8] {
+                    widths = widths.push(button::custom(text::body(format!("{w}"))).padding([4, 12]).class(lapin_ux_ui::nav_item(st.tab_width == w)).on_press(Message::Cmd(Cmd::TabWidth(w))));
+                }
+                body = body.push(line("Tab width", widths.into()));
+                body = body.push(switch("Auto-close brackets and quotes", st.auto_close, Cmd::AutoClose));
+                body = body.push(switch("Auto-indent", st.auto_indent, Cmd::AutoIndent));
+                body = body.push(widget::divider::horizontal::light());
+                body = body.push(switch("Wrap long lines", st.wrap, Cmd::Wrap));
+                body = body.push(switch("Show whitespace", st.show_ws, Cmd::Whitespace));
+                body = body.push(switch("Show line endings", st.show_eol, Cmd::Eols));
+                body = body.push(switch("Line numbers", st.line_numbers, Cmd::LineNumbers));
+                body = body.push(switch("Highlight current line", st.hl_line, Cmd::HlLine));
+                body = body.push(switch("Minimap", st.minimap, Cmd::Minimap));
+            }
+        }
+        let footer = row::with_capacity(2).padding([8, 20]).push(widget::Space::new().width(Length::Fill)).push(button::standard("Close").on_press(Message::ClosePrefs));
+        let content = column::with_capacity(2).push(widget::scrollable(body).height(Length::Fill)).push(footer);
+        let all = row::with_capacity(3).push(lapin_ux_ui::a11y::group("Preferences pages", side)).push(widget::divider::vertical::light()).push(lapin_ux_ui::a11y::group("Preferences", content.width(Length::Fill)));
+        container(all).width(Length::Fill).height(Length::Fill).into()
+    }
+
     fn toggle(label: &'static str, name: &'static str, on: bool, m: Message) -> Element<'static, Message> {
         button::custom(text::body(label)).name(name).padding([4, 8]).class(lapin_ux_ui::nav_item(on)).on_press(m).into()
     }
@@ -2711,24 +2849,6 @@ impl App {
                             .push(button::standard("Replace all").on_press(Message::ReplaceAll)),
                     );
                 }
-            }
-            Panel::Appearance => {
-                c = c.push(
-                    row::with_capacity(5)
-                        .spacing(4)
-                        .align_y(Alignment::Center)
-                        .push(text::body("Font"))
-                        .push(widget::text_input("System monospace", &self.settings.font_family).on_input(Message::FontFamily).width(Length::Fill))
-                        .push(text::body("Line height"))
-                        .push(widget::text_input("1.4", &self.line_height_text).on_input(Message::LineHeight).width(70))
-                        .push(button::icon(widget::icon::from_name("window-close-symbolic").size(14)).name("Close appearance").on_press(Message::ClosePanel)),
-                );
-                let mut colours = row::with_capacity(6).spacing(8).align_y(Alignment::Center);
-                for (k, _) in lang::STYLE_CLASSES {
-                    let cur = self.settings.styles.get(k).cloned().unwrap_or_default();
-                    colours = colours.push(text::body(k)).push(widget::text_input("#rrggbb", cur).on_input(move |v| Message::StyleColor(k, v)).width(90));
-                }
-                c = c.push(colours);
             }
             Panel::Goto => {
                 c = c.push(
