@@ -5,7 +5,7 @@
 use std::sync::OnceLock;
 
 use syntect::highlighting::{HighlightIterator, HighlightState, Highlighter as Hl, Theme, ThemeSet};
-use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
+use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
 /// Above this many lines highlighting is switched off so big files stay fast.
 pub const MAX_HIGHLIGHT_LINES: usize = 60_000;
@@ -54,9 +54,18 @@ fn apply_styles(theme: &mut Theme, styles: &std::collections::BTreeMap<String, S
     }
 }
 
-/// Built-in colour schemes for the Settings menu, sorted.
+/// Built-in colour schemes, sorted.
 pub fn scheme_names() -> Vec<String> {
     themes().themes.keys().cloned().collect()
+}
+
+/// The colour a scheme itself gives a token class, without the user's changes.
+pub fn scheme_color(class: &str, dark: bool, scheme: &str) -> Rgb {
+    let h = Highlighter::with_scheme(PLAIN, dark, scheme, &Default::default());
+    let scope = STYLE_CLASSES.iter().find(|(c, _)| *c == class).and_then(|(_, s)| s.split(',').next());
+    let Some(scope) = scope.and_then(|s| Scope::new(s.trim()).ok()) else { return h.fg };
+    let c = Hl::new(&h.theme).style_for_stack(&[scope]).foreground;
+    (c.r, c.g, c.b)
 }
 
 /// Names for the Language menu, sorted, "Plain text" first.

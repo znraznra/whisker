@@ -26,7 +26,9 @@ is not pitched as a copy of any other operating system.
   (`/etc/xdg/lapinux-mimeapps.list`), never this package's. A new shared
   setting would first need an entry in `items()` in Lapin UX's
   `tools/lapin-ux-uninstall`.
-- Nothing goes over the network.
+- Nothing goes over the network, except the check for a new GitHub release
+  (`src/update.rs`). It runs only when the user asks for it or turns it on, and it
+  sends nothing about the user or their files.
 - Saving never loses the user's text: write a temporary file next to the target,
   then rename. The session file holds unsaved text, so uninstalling never
   deletes it.

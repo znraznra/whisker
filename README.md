@@ -1,3 +1,5 @@
+<p align="center"><img src="data/dev.lapinux.Whisker.svg" width="128" height="128" alt=""></p>
+
 <h1 align="center">Whisker</h1>
 
 <p align="center">
@@ -17,7 +19,7 @@
   <img alt="Whisker with a Rust file open in the light theme. Three tabs are open. Line numbers, syntax colours and a status bar are visible." src="docs/images/editor-light.png" width="760">
 </p>
 
-Whisker opens plain text and code in tabs. It has the usual menus and shortcuts. It remembers the tabs that you leave open, and this includes unsaved text. Nothing goes over the network.
+Whisker opens plain text and code in tabs. It has the usual menus and shortcuts. It remembers the tabs that you leave open, and this includes unsaved text. Your files stay on your computer. Whisker uses the network only to check for a new release, and only when you ask for it or turn it on.
 
 Whisker has its own repository, so you can update it separately from the rest of Lapin UX. The `install.sh` script of Lapin UX installs it for you.
 
@@ -48,7 +50,9 @@ These pictures are made without a visible window. Run `tools/screenshots.sh` to 
 - **Find and replace.** Use regular expressions, match case, whole word and mark all. Find in Files and Go to line are also available.
 - **Encodings and line endings.** Whisker reads UTF-8 with or without BOM, UTF-16 and legacy code pages. It detects the encoding when it opens a file. You can convert it. Line endings are LF, CRLF and CR.
 - **Code.** Syntax colours, folding, bracket matching, auto-indent, comment toggle, line operations, multiple carets, column selection, bookmarks, minimap, function list and word completion.
-- **Your own look.** Pick a colour scheme, or follow the light or dark theme of the system. Set the font and the line height. Set the colour of comments, strings, keywords, numbers, functions and types. Use Settings, Appearance.
+- **Your own look.** Pick a colour scheme from a list and see a preview, or follow the light or dark theme of the system. Pick one of the monospace fonts on your computer. Set the line height. Set the colour of comments, strings, keywords, numbers, functions and types with a colour picker or a hex code. Use Settings > Preferences.
+- **Your own shortcuts.** See all the shortcuts, search them, change them and reset them. Use Help > Keyboard shortcuts.
+- **Updates.** Help > Check for updates asks GitHub for the newest release. Whisker can also check at each start. This is off until you turn it on. Whisker does not install the update.
 - **Extras.** Compare two tabs, hex dump, print, Save as PDF and Save as administrator.
 - **Right-click menu** in the editor, and a "+" button for a new tab.
 
@@ -77,7 +81,7 @@ makepkg -si
 | Ctrl + Space | Complete word |
 | Ctrl + Alt + L | Function list |
 
-For the full list, open Help > Keyboard shortcuts.
+These are the default keys. To see the full list or to change the keys, open Help > Keyboard shortcuts.
 
 ## Building for development
 

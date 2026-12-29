@@ -43,6 +43,11 @@ pub struct Settings {
     pub commands: Vec<String>,
     /// Colour overrides by token class (hex like #aabbcc).
     pub styles: std::collections::BTreeMap<String, String>,
+    /// Keyboard shortcuts the user changed: action id to its shortcuts (an
+    /// empty list means none). Anything missing uses the default.
+    pub keys: std::collections::BTreeMap<String, Vec<String>>,
+    /// Look for a new release each time the app starts.
+    pub check_updates: bool,
 }
 
 /// One recorded step of a macro.
@@ -83,6 +88,8 @@ impl Default for Settings {
             macros: Vec::new(),
             commands: Vec::new(),
             styles: Default::default(),
+            keys: Default::default(),
+            check_updates: false,
         }
     }
 }

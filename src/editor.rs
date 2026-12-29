@@ -529,6 +529,16 @@ impl<'a, M> Widget<M, Theme, Renderer> for Editor<'a, M> {
                     renderer::Quad { bounds: Rectangle { x: mx, y: b.y, width: MM_W, height: b.height }, ..Default::default() },
                     bg,
                 );
+                // A tint and a divider set the strip apart from the text, so it
+                // shows even when the file is empty or short.
+                renderer.fill_quad(
+                    renderer::Quad { bounds: Rectangle { x: mx, y: b.y, width: MM_W, height: b.height }, ..Default::default() },
+                    Color { a: 0.04, ..fg },
+                );
+                renderer.fill_quad(
+                    renderer::Quad { bounds: Rectangle { x: mx, y: b.y, width: 1.0, height: b.height }, ..Default::default() },
+                    Color { a: 0.2, ..fg },
+                );
                 let top = self.mm_top(b, lh);
                 let fit = (b.height / 2.0) as usize;
                 let end = (top + fit).min(self.rows.len());
@@ -547,7 +557,7 @@ impl<'a, M> Widget<M, Theme, Renderer> for Editor<'a, M> {
                             if let Some(s0) = start.take() {
                                 renderer.fill_quad(
                                     renderer::Quad { bounds: Rectangle { x: mx + 4.0 + s0 as f32, y, width: (x - s0) as f32, height: 1.5 }, ..Default::default() },
-                                    Color { a: 0.45, ..fg },
+                                    Color { a: 0.7, ..fg },
                                 );
                             }
                         } else if start.is_none() {
@@ -558,7 +568,7 @@ impl<'a, M> Widget<M, Theme, Renderer> for Editor<'a, M> {
                     if let Some(s0) = start {
                         renderer.fill_quad(
                             renderer::Quad { bounds: Rectangle { x: mx + 4.0 + s0 as f32, y, width: (x - s0) as f32, height: 1.5 }, ..Default::default() },
-                            Color { a: 0.45, ..fg },
+                            Color { a: 0.7, ..fg },
                         );
                     }
                 }
@@ -570,7 +580,7 @@ impl<'a, M> Widget<M, Theme, Renderer> for Editor<'a, M> {
                         border: Border { color: Color { a: 0.5, ..Color::from(c.accent.base) }, width: 1.0, radius: 0.0.into() },
                         ..Default::default()
                     },
-                    Color { a: 0.08, ..fg },
+                    Color { a: 0.12, ..fg },
                 );
             }
             // Gutter drawn last so scrolled text never shows under it.
