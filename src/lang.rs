@@ -5,7 +5,7 @@
 use std::sync::OnceLock;
 
 use syntect::highlighting::{HighlightIterator, HighlightState, Highlighter as Hl, Theme, ThemeSet};
-use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
+use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
 /// Above this many lines highlighting is switched off so big files stay fast.
 pub const MAX_HIGHLIGHT_LINES: usize = 60_000;
@@ -22,6 +22,50 @@ fn syntaxes() -> &'static SyntaxSet {
 fn themes() -> &'static ThemeSet {
     static T: OnceLock<ThemeSet> = OnceLock::new();
     T.get_or_init(ThemeSet::load_defaults)
+}
+
+/// Token classes the user can recolour, with the scope each one covers.
+pub const STYLE_CLASSES: [(&str, &str); 6] = [
+    ("comment", "comment"),
+    ("string", "string"),
+    ("keyword", "keyword, storage"),
+    ("number", "constant.numeric"),
+    ("function", "entity.name.function, support.function"),
+    ("type", "entity.name.type, entity.name.class, support.type, support.class"),
+];
+
+/// Parses `#rrggbb` (the `#` is optional).
+pub fn parse_hex(s: &str) -> Option<Rgb> {
+    let h = s.trim().trim_start_matches('#');
+    if h.len() != 6 || !h.is_ascii() {
+        return None;
+    }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    Some(((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
+fn apply_styles(theme: &mut Theme, styles: &std::collections::BTreeMap<String, String>) {
+    use std::str::FromStr;
+    use syntect::highlighting::{Color, ScopeSelectors, StyleModifier, ThemeItem};
+    for (class, scope) in STYLE_CLASSES {
+        let Some((r, g, b)) = styles.get(class).and_then(|v| parse_hex(v)) else { continue };
+        let Ok(scope) = ScopeSelectors::from_str(scope) else { continue };
+        theme.scopes.push(ThemeItem { scope, style: StyleModifier { foreground: Some(Color { r, g, b, a: 255 }), ..Default::default() } });
+    }
+}
+
+/// Built-in colour schemes, sorted.
+pub fn scheme_names() -> Vec<String> {
+    themes().themes.keys().cloned().collect()
+}
+
+/// The colour a scheme itself gives a token class, without the user's changes.
+pub fn scheme_color(class: &str, dark: bool, scheme: &str) -> Rgb {
+    let h = Highlighter::with_scheme(PLAIN, dark, scheme, &Default::default());
+    let scope = STYLE_CLASSES.iter().find(|(c, _)| *c == class).and_then(|(_, s)| s.split(',').next());
+    let Some(scope) = scope.and_then(|s| Scope::new(s.trim()).ok()) else { return h.fg };
+    let c = Hl::new(&h.theme).style_for_stack(&[scope]).foreground;
+    (c.r, c.g, c.b)
 }
 
 /// Names for the Language menu, sorted, "Plain text" first.
@@ -70,6 +114,10 @@ pub struct Seg {
 pub struct Highlighter {
     lang: String,
     dark: bool,
+    /// Chosen colour scheme; empty follows light/dark.
+    scheme: String,
+    styles: std::collections::BTreeMap<String, String>,
+    pub bg: Option<Rgb>,
     theme: Theme,
     /// State at the start of line i (valid for i < states.len()).
     states: Vec<(ParseState, HighlightState)>,
@@ -78,14 +126,35 @@ pub struct Highlighter {
 
 impl Highlighter {
     pub fn new(lang: &str, dark: bool) -> Self {
-        let name = if dark { "base16-ocean.dark" } else { "InspiredGitHub" };
-        let theme = themes().themes[name].clone();
+        Self::with_scheme(lang, dark, "", &Default::default())
+    }
+
+    /// `scheme` names a built-in colour scheme (see [`scheme_names`]); anything
+    /// else follows the system light/dark choice.
+    pub fn with_scheme(lang: &str, dark: bool, scheme: &str, styles: &std::collections::BTreeMap<String, String>) -> Self {
+        let chosen = themes().themes.contains_key(scheme).then(|| scheme.to_string());
+        let name = match &chosen {
+            Some(n) => n.as_str(),
+            None if dark => "base16-ocean.dark",
+            None => "InspiredGitHub",
+        };
+        let mut theme = themes().themes[name].clone();
+        apply_styles(&mut theme, styles);
+        let bg = chosen.as_ref().and_then(|_| theme.settings.background).map(|c| (c.r, c.g, c.b));
         let fg = theme.settings.foreground.map(|c| (c.r, c.g, c.b)).unwrap_or(if dark { (220, 220, 220) } else { (30, 30, 30) });
-        Self { lang: lang.to_string(), dark, theme, states: Vec::new(), fg }
+        Self { lang: lang.to_string(), dark, scheme: chosen.unwrap_or_default(), styles: styles.clone(), bg, theme, states: Vec::new(), fg }
     }
 
     pub fn lang(&self) -> &str {
         &self.lang
+    }
+
+    pub fn styles(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.styles
+    }
+
+    pub fn scheme(&self) -> &str {
+        &self.scheme
     }
 
     pub fn is_dark(&self) -> bool {

@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Whisker: a text and code editor. Everything stays on this computer.
+//! Whisker: a text and code editor. Your files stay on this computer: the only
+//! network request is the check for a new release (see `update.rs`).
 
+mod about;
 mod buffer;
 mod diff;
 mod hex;
+mod keys;
 mod outline;
+mod prefs;
 mod editor;
 mod encoding;
 mod lang;
@@ -13,6 +17,8 @@ mod menu_bar;
 mod print;
 mod search;
 mod settings;
+mod style;
+mod update;
 mod view;
 
 use std::cell::RefCell;
@@ -25,6 +31,7 @@ use cosmic::iced::{Alignment, Length, Size, Subscription};
 use cosmic::widget::{self, button, column, container, row, text};
 use cosmic::{ApplicationExt, Core, Element};
 use menu_bar::MenuItem;
+use prefs::PrefPage;
 use tracing_subscriber::EnvFilter;
 
 use buffer::{Buffer, Pos};
@@ -91,6 +98,14 @@ fn uri_list_paths(list: &str) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tabs_go_round_at_both_ends() {
+        assert_eq!(next_tab(0, 3, true), 1);
+        assert_eq!(next_tab(2, 3, true), 0);
+        assert_eq!(next_tab(0, 3, false), 2);
+        assert_eq!(next_tab(0, 1, false), 0);
+    }
 
     #[test]
     fn uri_list_decodes_paths_and_skips_the_rest() {
@@ -321,6 +336,31 @@ impl Tab {
 
 // ---------------------------------------------------------------- messages
 
+/// Entries of the right-click menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CtxAction {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+impl cosmic::widget::menu::Action for CtxAction {
+    type Message = Message;
+    fn message(&self) -> Message {
+        Message::Cmd(match self {
+            CtxAction::Undo => Cmd::Undo,
+            CtxAction::Redo => Cmd::Redo,
+            CtxAction::Cut => Cmd::Cut,
+            CtxAction::Copy => Cmd::Copy,
+            CtxAction::Paste => Cmd::Paste,
+            CtxAction::SelectAll => Cmd::SelectAll,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Cmd {
     New,
@@ -380,6 +420,7 @@ enum Cmd {
     ReopenEnc(Enc),
     ConvertEol(Eol),
     SetLang(String),
+    Preferences,
     UseSpaces(bool),
     TabWidth(usize),
     AutoClose,
@@ -405,6 +446,21 @@ enum Cmd {
     BmDelete,
     BmCopy,
     Minimap,
+    CheckUpdates,
+}
+
+impl Cmd {
+    /// The command works on the file in front, so it does nothing (and its
+    /// menu entry is off) while the Preferences tab is in front.
+    fn needs_file(&self) -> bool {
+        use Cmd::*;
+        !matches!(
+            self,
+            New | NewWindow | Open | OpenRecent(_) | ClearRecent | CloseTab | Exit | NextTab | PrevTab | Preferences | About | Shortcuts | CheckUpdates
+                | Wrap | Whitespace | Eols | LineNumbers | HlLine | Minimap | ZoomIn | ZoomOut | ZoomReset
+                | UseSpaces(_) | TabWidth(_) | AutoClose | AutoIndent
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -412,8 +468,12 @@ enum Message {
     Key(Key, Modifiers, Option<String>),
     Ed(Ev),
     Menu(Option<usize>),
+    SubMenu(Option<usize>),
     Cmd(Cmd),
+    Surface(cosmic::surface::Action<Message>),
     SelectTab(usize),
+    /// The wheel over the tabs moves them sideways.
+    TabScroll(f32),
     /// The press (not the release) on a tab, which arms the drag to reorder.
     ArmDrag(usize),
     CloseTab(usize),
@@ -443,7 +503,29 @@ enum Message {
     FindText(String),
     ReplText(String),
     GotoText(String),
-    FilesText(String),
+    SelectPrefs,
+    PrefsPage(PrefPage),
+    ClosePrefs,
+    PickScheme(usize),
+    PickFont(usize),
+    LineHeight(String),
+    StyleColor(&'static str, String),
+    OpenPicker(&'static str),
+    Picker(widget::color_picker::ColorPickerUpdate),
+    KeyFilter(String),
+    KeyRecord(&'static str),
+    KeySave,
+    KeyCancel,
+    KeyRemove(&'static str),
+    KeyReset(&'static str),
+    KeyResetAll,
+    CheckAtStart(bool),
+    CheckUpdates,
+    Updated(update::State),
+    OpenReleases,
+    ReleasesOpened(bool),
+    CloseAbout,
+    Noop,
     FilesFilter(String),
     ToggleCase,
     ToggleWord,
@@ -488,6 +570,13 @@ enum Prompt {
     Lossy { id: u64, path: PathBuf, close: bool },
 }
 
+/// Below this window width the panels put their fields above their buttons, and
+/// the status bar shows less.
+const NARROW: f32 = 700.0;
+/// Below this window width the text needs the room of the minimap.
+const MINIMAP_MIN: f32 = 480.0;
+const START_SIZE: Size = Size::new(1000.0, 700.0);
+
 struct App {
     core: Core,
     settings: Settings,
@@ -498,6 +587,12 @@ struct App {
     next_id: u64,
     next_untitled: usize,
     menu: Option<usize>,
+    submenu: Option<usize>,
+    /// The main window's size, for the layouts that depend on it.
+    window: Size,
+    tabs_id: widget::Id,
+    /// The Preferences page, to show each page from its top.
+    prefs_id: widget::Id,
     panel: Panel,
     q: Query,
     repl: String,
@@ -505,7 +600,6 @@ struct App {
     printers: Vec<String>,
     printer: Option<String>,
     copies: u32,
-    files_text: String,
     files_filter: String,
     hits: Vec<search::FileHit>,
     status: String,
@@ -519,6 +613,20 @@ struct App {
     last_session: Vec<(u64, u64)>,
     find_id: widget::Id,
     goto_id: widget::Id,
+    line_height_text: String,
+    /// The page of the Preferences tab, while that tab is open. It is not in
+    /// `tabs`, so the session and the save prompts only see files.
+    prefs: Option<PrefPage>,
+    /// The Preferences tab is in front, not the file in `active`.
+    prefs_front: bool,
+    /// The colour picker that is open in Preferences.
+    picker: Option<prefs::Picker>,
+    /// The shortcut the user is changing. It takes every key press.
+    recording: Option<prefs::Recording>,
+    key_filter: String,
+    update: update::State,
+    /// The About window is open.
+    about: bool,
     files_id: widget::Id,
 }
 
@@ -534,8 +642,13 @@ fn complete_prefix(t: &Tab) -> (Pos, String) {
     (Pos::new(c.line, a), line[a..end].iter().collect())
 }
 
-fn line_h(font: f32) -> f32 {
-    (font * 1.4).round()
+/// The tab after or before `cur` of `count` tabs, going round at the ends.
+fn next_tab(cur: usize, count: usize, forward: bool) -> usize {
+    (cur + if forward { 1 } else { count - 1 }) % count
+}
+
+fn line_h(font: f32, factor: f32) -> f32 {
+    (font * factor).round().max(font)
 }
 
 fn clip_write(s: String) -> Task<Message> {
@@ -574,6 +687,10 @@ impl App {
             line_numbers: self.settings.line_numbers,
             hl_line: self.settings.hl_line,
             eol_text: eol_short(t.eol),
+            scheme: self.settings.scheme.clone(),
+            styles: self.settings.styles.clone(),
+            font_family: self.settings.font_family.clone(),
+            line_height: self.settings.line_height,
         }
     }
 
@@ -604,12 +721,12 @@ impl App {
     }
 
     fn max_scroll(&self, t: &Tab) -> f32 {
-        let lh = line_h(self.settings.font_size);
+        let lh = line_h(self.settings.font_size, self.settings.line_height);
         (t.rows.len().saturating_sub(1)) as f32 * lh
     }
 
     fn ensure_visible(&mut self) {
-        let lh = line_h(self.settings.font_size);
+        let lh = line_h(self.settings.font_size, self.settings.line_height);
         let (cols, vrows, cw) = self.vp;
         let wrap = self.settings.wrap;
         let t = &mut self.tabs[self.active];
@@ -648,7 +765,7 @@ impl App {
     fn edit_keep(&mut self, f: impl FnOnce(&mut Tab, &Settings)) {
         let t = &mut self.tabs[self.active];
         if t.readonly {
-            self.status = "This file is read-only. Use File, Read-only to unlock it.".into();
+            self.status = "This file is read-only. Use Edit, Read-only to unlock it.".into();
             return;
         }
         let first = t.extra.iter().flat_map(|e| [e.0.line, e.1.line]).chain([t.buf.selection().0.line]).min().unwrap_or(0);
@@ -1118,6 +1235,17 @@ impl App {
         }
     }
 
+    /// Go to the next or previous tab. Preferences is the last one.
+    fn step_tab(&mut self, forward: bool) {
+        let files = self.tabs.len();
+        let cur = if self.prefs_front { files } else { self.active };
+        let to = next_tab(cur, files + usize::from(self.prefs.is_some()), forward);
+        self.prefs_front = to == files;
+        if to < files {
+            self.active = to;
+        }
+    }
+
     fn request_close(&mut self, i: usize) {
         let t = &self.tabs[i];
         if t.buf.is_modified() {
@@ -1289,6 +1417,9 @@ impl App {
 
     fn cmd(&mut self, c: Cmd) -> Task<Message> {
         self.menu = None;
+        if self.prefs_front && c.needs_file() {
+            return Task::none();
+        }
         let mut tasks: Vec<Task<Message>> = Vec::new();
         match c {
             Cmd::HexDump => {
@@ -1330,6 +1461,7 @@ impl App {
                 }
             }
             Cmd::New => {
+                self.prefs_front = false;
                 self.active = self.new_tab("", None, Enc::Utf8, Eol::Lf);
             }
             Cmd::NewWindow => {
@@ -1348,6 +1480,7 @@ impl App {
                 }));
             }
             Cmd::SavePdf => tasks.push(self.pdf_dialog()),
+            Cmd::CloseTab if self.prefs_front => self.close_prefs(),
             Cmd::CloseTab => self.request_close(self.active),
             Cmd::Exit => tasks.push(Task::done(cosmic::Action::App(Message::CloseWindow))),
             Cmd::Undo => self.edit_all(|t, _| t.buf.undo()),
@@ -1389,7 +1522,8 @@ impl App {
                     t.extra.clear();
                     t.buf.set_caret(Pos::new(h, 0), false);
                 } else {
-                    self.status = "No bookmarks. Ctrl+F2 adds one on this line.".into();
+                    let key = keys::accel(&self.settings.keys, &Cmd::BmToggle);
+                    self.status = if key.is_empty() { "No bookmarks in this file.".into() } else { format!("No bookmarks. {key} adds one on this line.") };
                 }
             }
             Cmd::BmClear => self.tabs[self.active].bookmarks.clear(),
@@ -1417,6 +1551,9 @@ impl App {
             }
             Cmd::Minimap => {
                 self.settings.minimap = !self.settings.minimap;
+                if self.settings.minimap && self.window.width < MINIMAP_MIN {
+                    self.status = "Make the window wider to see the minimap.".into();
+                }
                 self.ensure_visible();
             }
             Cmd::Paste => tasks.push(cosmic::iced::clipboard::read().map(|t| cosmic::Action::App(Message::Pasted(t)))),
@@ -1424,12 +1561,14 @@ impl App {
             Cmd::Indent => self.tab_key(false),
             Cmd::Outdent => self.tab_key(true),
             Cmd::Comment => {
+                let mut known = true;
                 self.edit(|t, _| {
                     let l = t.lang.clone();
-                    if !lineops::toggle_comment(&mut t.buf, &l) {
-                        // no comment syntax for this language: nothing to do
-                    }
+                    known = lineops::toggle_comment(&mut t.buf, &l);
                 });
+                if !known {
+                    self.status = format!("{} has no comments to toggle.", self.tabs[self.active].lang);
+                }
             }
             Cmd::Upper => self.edit(|t, _| lineops::change_case(&mut t.buf, Case::Upper)),
             Cmd::Lower => self.edit(|t, _| lineops::change_case(&mut t.buf, Case::Lower)),
@@ -1466,6 +1605,10 @@ impl App {
             }),
             Cmd::Find => tasks.push(self.open_panel(Panel::Find)),
             Cmd::Replace => tasks.push(self.open_panel(Panel::Replace)),
+            Cmd::Preferences => {
+                let page = self.prefs.unwrap_or(PrefPage::Appearance);
+                self.open_prefs(page);
+            }
             Cmd::Goto => tasks.push(self.open_panel(Panel::Goto)),
             Cmd::Files => tasks.push(self.open_panel(Panel::Files)),
             Cmd::Outline => tasks.push(self.open_panel(Panel::Outline)),
@@ -1499,6 +1642,8 @@ impl App {
                             .unwrap_or_else(|e| Err(e.to_string()));
                         cosmic::Action::App(Message::Reloaded(id, rev, r))
                     }));
+                } else {
+                    self.status = "This tab has no file on disk yet.".into();
                 }
             }
             Cmd::ConvertEol(e) => self.tabs[self.active].eol = e,
@@ -1513,8 +1658,8 @@ impl App {
             }
             Cmd::AutoClose => self.settings.auto_close = !self.settings.auto_close,
             Cmd::AutoIndent => self.settings.auto_indent = !self.settings.auto_indent,
-            Cmd::NextTab => self.active = (self.active + 1) % self.tabs.len(),
-            Cmd::PrevTab => self.active = (self.active + self.tabs.len() - 1) % self.tabs.len(),
+            Cmd::NextTab => self.step_tab(true),
+            Cmd::PrevTab => self.step_tab(false),
             Cmd::MoveTabLeft => {
                 if self.active > 0 {
                     self.tabs.swap(self.active, self.active - 1);
@@ -1542,6 +1687,8 @@ impl App {
                             cosmic::Action::App(Message::Reloaded(id, rev, r))
                         }));
                     }
+                } else {
+                    self.status = "This tab has no file on disk yet.".into();
                 }
             }
             Cmd::ToggleReadonly => {
@@ -1552,17 +1699,11 @@ impl App {
             Cmd::ClearRecent => {
                 self.settings.recent.clear();
             }
-            Cmd::About => {
-                self.prompt = Some(Prompt::Info(
-                    "About Whisker".into(),
-                    "Whisker is the text and code editor of Lapin UX. Everything stays on this computer: no network, no accounts.\n\nIts feature set takes inspiration from long-loved programmer's editors. See CREDITS.md for the libraries it uses.".into(),
-                ));
-            }
-            Cmd::Shortcuts => {
-                self.prompt = Some(Prompt::Info(
-                    "Keyboard shortcuts".into(),
-                    "Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save as, Ctrl+W close tab\nCtrl+F find, Ctrl+H replace, Ctrl+G go to line, Ctrl+Shift+F find in files, F3 / Shift+F3 next / previous\nCtrl+D duplicate line, Ctrl+L delete line, Ctrl+J join lines, Alt+Up / Alt+Down move lines\nCtrl+Q toggle comment, Ctrl+U lower case, Ctrl+Shift+U upper case, Tab / Shift+Tab indent\nCtrl+Plus / Ctrl+Minus / Ctrl+0 zoom, Ctrl+Tab next tab\nCtrl+Alt+L function list, Ctrl+Space complete word".into(),
-                ));
+            Cmd::About => self.about = true,
+            Cmd::Shortcuts => self.open_prefs(PrefPage::Shortcuts),
+            Cmd::CheckUpdates => {
+                self.open_prefs(PrefPage::Updates);
+                tasks.push(self.check_updates());
             }
         }
         if self.settings.font_size != self.settings.font_size.clamp(8.0, 48.0) {
@@ -1576,54 +1717,22 @@ impl App {
         let ctrl = mods.control();
         let shift = mods.shift();
         let alt = mods.alt();
-        if ctrl {
-            if let Key::Character(c) = &key {
-                let c = c.to_lowercase();
-                let cmd = match (c.as_str(), shift) {
-                    ("s", false) => Some(Cmd::Save),
-                    ("s", true) => Some(Cmd::SaveAs),
-                    ("p", _) => Some(Cmd::Print),
-                    ("o", _) => Some(Cmd::Open),
-                    ("n", false) => Some(Cmd::New),
-                    ("n", true) => Some(Cmd::NewWindow),
-                    ("w", _) => Some(Cmd::CloseTab),
-                    ("z", false) => Some(Cmd::Undo),
-                    ("z", true) | ("y", _) => Some(Cmd::Redo),
-                    ("x", _) => Some(Cmd::Cut),
-                    ("c", _) => Some(Cmd::Copy),
-                    ("v", _) => Some(Cmd::Paste),
-                    ("a", _) => Some(Cmd::SelectAll),
-                    ("f", false) => Some(Cmd::Find),
-                    ("f", true) => Some(Cmd::Files),
-                    ("l", _) if alt => Some(Cmd::Outline),
-                    (" ", _) => Some(Cmd::Complete),
-                    ("h", _) => Some(Cmd::Replace),
-                    ("g", _) => Some(Cmd::Goto),
-                    ("d", _) if alt => Some(Cmd::AddNext),
-                    ("d", _) => Some(Cmd::Dup),
-                    ("l", _) => Some(Cmd::DelLine),
-                    ("j", _) => Some(Cmd::Join),
-                    ("u", false) => Some(Cmd::Lower),
-                    ("u", true) => Some(Cmd::Upper),
-                    ("q", _) => Some(Cmd::Comment),
-                    ("=", _) | ("+", _) => Some(Cmd::ZoomIn),
-                    ("-", _) => Some(Cmd::ZoomOut),
-                    ("0", _) => Some(Cmd::ZoomReset),
-                    _ => None,
-                };
-                if let Some(cmd) = cmd {
-                    return self.cmd(cmd);
-                }
+        if self.recording.is_some() {
+            return self.record_key(&key, mods);
+        }
+        if self.about {
+            if key == Key::Named(Named::Escape) {
+                self.about = false;
             }
+            return Task::none();
+        }
+        if let Some(cmd) = keys::Chord::from_event(&key, mods).and_then(|c| keys::command(&self.settings.keys, &c)) {
+            return self.cmd(cmd);
         }
         if let Key::Named(n) = &key {
             match n {
-                Named::Tab if ctrl => return self.cmd(if shift { Cmd::PrevTab } else { Cmd::NextTab }),
-                Named::PageDown if ctrl => return self.cmd(Cmd::NextTab),
-                Named::PageUp if ctrl => return self.cmd(Cmd::PrevTab),
-                Named::F3 => return self.cmd(if shift { Cmd::FindPrev } else { Cmd::FindNext }),
-                Named::ArrowUp if ctrl && alt => return self.cmd(Cmd::CaretAbove),
-                Named::ArrowDown if ctrl && alt => return self.cmd(Cmd::CaretBelow),
+                // The keys below work on the file, which Preferences covers.
+                _ if self.prefs_front && *n != Named::Escape => return Task::none(),
                 Named::ArrowUp | Named::ArrowDown | Named::ArrowLeft | Named::ArrowRight if alt && shift && !ctrl => {
                     let t = &mut self.tabs[self.active];
                     let c = t.buf.caret;
@@ -1641,12 +1750,12 @@ impl App {
                     Self::column_select(t, a, p);
                     return Task::none();
                 }
-                Named::F2 if ctrl => return self.cmd(Cmd::BmToggle),
-                Named::F2 => return self.cmd(if shift { Cmd::BmPrev } else { Cmd::BmNext }),
-                Named::ArrowUp if alt || (ctrl && shift) => return self.cmd(Cmd::MoveUp),
-                Named::ArrowDown if alt || (ctrl && shift) => return self.cmd(Cmd::MoveDown),
                 Named::Escape => {
                     self.menu = None;
+                    if self.prefs_front {
+                        // Esc in the colour picker does the same as its Cancel button.
+                        return self.picker_event(widget::color_picker::ColorPickerUpdate::Cancel);
+                    }
                     let t = &mut self.tabs[self.active];
                     if !t.extra.is_empty() && self.panel == Panel::None {
                         t.extra.clear();
@@ -1683,6 +1792,9 @@ impl App {
                 }
             }
         }
+        if self.prefs_front {
+            return Task::none();
+        }
         if let Some(t) = text {
             let typed = (!ctrl || alt) && !t.is_empty() && t.chars().all(|c| !c.is_control());
             if typed {
@@ -1693,6 +1805,9 @@ impl App {
     }
 
     fn title(&self) -> String {
+        if self.prefs_front {
+            return "Preferences - Whisker".into();
+        }
         let t = &self.tabs[self.active];
         format!("{}{} - Whisker", if t.buf.is_modified() { "* " } else { "" }, t.name())
     }
@@ -1724,6 +1839,10 @@ impl cosmic::Application for App {
             next_id: 0,
             next_untitled: 0,
             menu: None,
+            submenu: None,
+            window: START_SIZE,
+            tabs_id: widget::Id::unique(),
+            prefs_id: widget::Id::unique(),
             drag_tab: None,
             panel: Panel::None,
             q: Query::default(),
@@ -1732,7 +1851,6 @@ impl cosmic::Application for App {
             printers: Vec::new(),
             printer: None,
             copies: 1,
-            files_text: String::new(),
             files_filter: String::new(),
             hits: Vec::new(),
             status: String::new(),
@@ -1745,8 +1863,19 @@ impl cosmic::Application for App {
             last_session: Vec::new(),
             find_id: widget::Id::unique(),
             goto_id: widget::Id::unique(),
+            line_height_text: String::new(),
+            prefs: None,
+            prefs_front: false,
+            picker: None,
+            recording: None,
+            key_filter: String::new(),
+            update: update::State::default(),
+            about: false,
             files_id: widget::Id::unique(),
         };
+        // Whisker has no side pane. While libcosmic thinks that one is open, it
+        // leaves out the left margin, but only in a wide window.
+        app.core.nav_bar_set_toggled(false);
         if app.lock.is_some() {
             let s = settings::load_session();
             app.restore(s);
@@ -1779,15 +1908,25 @@ impl cosmic::Application for App {
             Some(id) => app.set_window_title(title, id),
             None => Task::none(),
         };
+        if app.settings.check_updates {
+            let check = app.check_updates();
+            return (app, Task::batch([t, check]));
+        }
         (app, t)
     }
 
     fn header_start(&self) -> Vec<Element<'_, Message>> {
-        vec![lapin_ux_ui::title_bar("accessories-text-editor", "Whisker")]
+        vec![lapin_ux_ui::title_bar("dev.lapinux.Whisker", "Whisker")]
     }
 
     fn on_close_requested(&self, _id: cosmic::iced::window::Id) -> Option<Message> {
         Some(Message::CloseWindow)
+    }
+
+    fn on_window_resize(&mut self, id: cosmic::iced::window::Id, width: f32, height: f32) {
+        if self.core.main_window_id() == Some(id) {
+            self.window = Size::new(width, height);
+        }
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -1814,6 +1953,10 @@ impl cosmic::Application for App {
         let mut tasks: Vec<Task<Message>> = Vec::new();
         let mut follow = false;
         let mut redraw = true;
+        // A tab that the user pressed is already in view, so the strip stays still.
+        let pressed = self.menu.is_none()
+            && matches!(message, Message::SelectTab(_) | Message::ArmDrag(_) | Message::DragOver(_) | Message::CloseTab(_) | Message::SelectPrefs | Message::ClosePrefs);
+        let front = self.front_tab();
         match message {
             Message::Key(k, m, t) => {
                 tasks.push(self.key(k, m, t));
@@ -1823,7 +1966,12 @@ impl cosmic::Application for App {
                 tasks.push(self.cmd(c));
                 follow = true;
             }
-            Message::Menu(m) => self.menu = m,
+            Message::Surface(a) => return cosmic::task::message(cosmic::Action::Surface(a)),
+            Message::Menu(m) => {
+                self.menu = m;
+                self.submenu = None;
+            }
+            Message::SubMenu(n) => self.submenu = n,
             Message::Ed(ev) => {
                 self.menu = None;
                 match ev {
@@ -1871,7 +2019,7 @@ impl cosmic::Application for App {
                         }
                     }
                     Ev::Minimap(row) => {
-                        let lh = line_h(self.settings.font_size);
+                        let lh = line_h(self.settings.font_size, self.settings.line_height);
                         let vrows = self.vp.1;
                         let max = self.max_scroll(&self.tabs[self.active]);
                         let t = &mut self.tabs[self.active];
@@ -1903,11 +2051,19 @@ impl cosmic::Application for App {
             Message::SelectTab(i) => {
                 if i < self.tabs.len() {
                     self.active = i;
+                    self.prefs_front = false;
                 }
             }
+            Message::TabScroll(x) => {
+                let by = cosmic::iced::widget::scrollable::AbsoluteOffset { x, y: 0.0 };
+                return cosmic::iced::widget::scrollable::scroll_by(self.tabs_id.clone(), by);
+            }
             Message::ArmDrag(i) => {
+                // The title takes the press, so its button never fires: select here.
                 if i < self.tabs.len() {
                     self.drag_tab = Some(i);
+                    self.active = i;
+                    self.prefs_front = false;
                 }
             }
             Message::DragOver(j) => {
@@ -1916,6 +2072,7 @@ impl cosmic::Application for App {
                         let t = self.tabs.remove(i);
                         self.tabs.insert(j, t);
                         self.active = j;
+                        self.prefs_front = false;
                         self.drag_tab = Some(j);
                     }
                 }
@@ -1941,6 +2098,7 @@ impl cosmic::Application for App {
                 for r in results {
                     match r {
                         Ok(l) => {
+                            self.prefs_front = false;
                             if let Some(i) = self.tabs.iter().position(|t| t.path.as_ref() == Some(&l.path)) {
                                 self.active = i;
                             } else {
@@ -2140,7 +2298,64 @@ impl cosmic::Application for App {
             }
             Message::ReplText(s) => self.repl = s,
             Message::GotoText(s) => self.goto = s,
-            Message::FilesText(s) => self.files_text = s,
+            Message::SelectPrefs => self.prefs_front = self.prefs.is_some(),
+            Message::PrefsPage(p) => {
+                self.open_prefs(p);
+                let top = cosmic::iced::widget::scrollable::RelativeOffset { x: None, y: Some(0.0) };
+                tasks.push(cosmic::iced::widget::scrollable::snap_to(self.prefs_id.clone(), top));
+            }
+            Message::ClosePrefs => self.close_prefs(),
+            Message::PickScheme(i) => self.pick_scheme(i),
+            Message::PickFont(i) => self.pick_font(i),
+            Message::LineHeight(s) => {
+                if let Ok(v) = s.trim().parse::<f32>() {
+                    self.settings.line_height = v;
+                    self.settings.clamp();
+                    settings::save_settings(&self.settings);
+                }
+                self.line_height_text = s;
+            }
+            Message::StyleColor(k, v) => {
+                // The open picker would still show the old colour.
+                self.picker = None;
+                self.set_style(k, &v);
+                settings::save_settings(&self.settings);
+            }
+            Message::OpenPicker(k) => self.toggle_picker(k),
+            Message::Picker(ev) => tasks.push(self.picker_event(ev)),
+            Message::KeyFilter(s) => self.key_filter = s,
+            Message::KeyRecord(id) => self.recording = Some(prefs::Recording { id, chord: None }),
+            Message::KeySave => self.save_recording(),
+            Message::KeyCancel => self.recording = None,
+            Message::KeyRemove(id) => {
+                self.recording = None;
+                keys::assign(&mut self.settings.keys, id, None);
+                settings::save_settings(&self.settings);
+            }
+            Message::KeyReset(id) => {
+                self.recording = None;
+                keys::reset(&mut self.settings.keys, id);
+                settings::save_settings(&self.settings);
+            }
+            Message::KeyResetAll => {
+                self.recording = None;
+                self.settings.keys.clear();
+                settings::save_settings(&self.settings);
+            }
+            Message::CheckAtStart(on) => {
+                self.settings.check_updates = on;
+                settings::save_settings(&self.settings);
+            }
+            Message::CheckUpdates => tasks.push(self.check_updates()),
+            Message::Updated(state) => self.update = state,
+            Message::OpenReleases => tasks.push(self.open_release_page()),
+            Message::ReleasesOpened(ok) => {
+                if !ok {
+                    self.update = update::State::Failed("the release page did not open in your browser.".into());
+                }
+            }
+            Message::CloseAbout => self.about = false,
+            Message::Noop => {}
             Message::FilesFilter(s) => self.files_filter = s,
             Message::ToggleCase => {
                 self.q.match_case = !self.q.match_case;
@@ -2291,6 +2506,11 @@ impl cosmic::Application for App {
                 }
             }
         }
+        if !pressed && self.front_tab() != front {
+            let (i, n) = self.front_tab();
+            let x = Some(i as f32 / (n.max(2) - 1) as f32);
+            tasks.push(cosmic::iced::widget::scrollable::snap_to(self.tabs_id.clone(), cosmic::iced::widget::scrollable::RelativeOffset { x, y: None }));
+        }
         Task::batch(tasks)
     }
 
@@ -2339,6 +2559,18 @@ impl cosmic::Application for App {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        let page = self.page();
+        if self.about { about::over(page) } else { page }
+    }
+}
+
+impl App {
+    /// The main window: Preferences or the file in front.
+    fn page(&self) -> Element<'_, Message> {
+        if let (true, Some(page)) = (self.prefs_front, self.prefs) {
+            let col = column::with_capacity(3).push(self.menu_bar()).push(self.tab_strip()).push(self.prefs_view(page));
+            return self.drop_area(col.into());
+        }
         let t = &self.tabs[self.active];
         let bracket = lineops::matching_bracket(&t.buf, 20000);
         let ed: Element<Message> = Editor {
@@ -2355,7 +2587,7 @@ impl cosmic::Application for App {
             extra: &t.extra,
             bookmarks: &t.bookmarks,
             line_marks: &t.line_marks,
-            minimap: self.settings.minimap,
+            minimap: self.settings.minimap && self.window.width >= MINIMAP_MIN,
             on: Box::new(Message::Ed),
         }
         .into();
@@ -2365,13 +2597,26 @@ impl cosmic::Application for App {
         if let Some(p) = self.panel_view() {
             col = col.push(p);
         }
+        let ctx = {
+            use cosmic::widget::menu::{items, Item};
+            Some(items(
+                &std::collections::HashMap::new(),
+                vec![
+                    Item::Button("Undo", None, CtxAction::Undo),
+                    Item::Button("Redo", None, CtxAction::Redo),
+                    Item::Divider,
+                    Item::Button("Cut", None, CtxAction::Cut),
+                    Item::Button("Copy", None, CtxAction::Copy),
+                    Item::Button("Paste", None, CtxAction::Paste),
+                    Item::Divider,
+                    Item::Button("Select all", None, CtxAction::SelectAll),
+                ],
+            ))
+        };
+        let ed = widget::context_menu(ed, ctx).on_surface_action(Message::Surface);
         col = col.push(lapin_ux_ui::a11y::group("Text editor", ed));
         col = col.push(self.status_bar());
-        let body = container(col).width(Length::Fill).height(Length::Fill);
-        // Files dragged in from the file manager open in new tabs.
-        widget::dnd_destination(body, vec!["text/uri-list".into()])
-            .on_finish(|_mime, data, _action, _x, _y| Message::Dropped(data))
-            .into()
+        self.drop_area(col.into())
     }
 }
 
@@ -2380,127 +2625,167 @@ impl cosmic::Application for App {
 impl App {
     fn menu_bar(&self) -> Element<'_, Message> {
         use Cmd::*;
-        let it = |l: &str, a: &str, c: Cmd| MenuItem::new(l, a, Message::Cmd(c));
-        let ck = |l: &str, on: bool, c: Cmd| MenuItem::check(l, on, Message::Cmd(c));
+        let it = |l: &str, c: Cmd| MenuItem::new(l, keys::accel(&self.settings.keys, &c), Message::Cmd(c));
+        let ck = |l: &str, on: bool, c: Cmd| {
+            let mut i = MenuItem::check(l, on, Message::Cmd(c.clone()));
+            i.accel = keys::accel(&self.settings.keys, &c);
+            i
+        };
         let sep = MenuItem::separator;
+        let more = MenuItem::submenu;
         let t = &self.tabs[self.active];
         let s = &self.settings;
+        let indent = t.indent;
 
         let mut file = vec![
-            it("New", "Ctrl+N", New),
-            it("New window", "Ctrl+Shift+N", NewWindow),
-            it("Open...", "Ctrl+O", Open),
-            it("Save", "Ctrl+S", Save),
-            it("Save as...", "Ctrl+Shift+S", SaveAs),
-            sep(),
-            it("Print...", "Ctrl+P", Print),
-            it("Save as PDF...", "", SavePdf),
-            sep(),
-            it("Reload from disk", "", Reload),
-            MenuItem::check("Read-only", t.readonly, Message::Cmd(ToggleReadonly)),
-            it("Close tab", "Ctrl+W", CloseTab),
+            it("New", New),
+            it("New window", NewWindow),
+            it("Open...", Open),
         ];
         if !s.recent.is_empty() {
-            file.push(sep());
-            for p in s.recent.iter().take(8) {
-                let name = Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
-                file.push(it(&name, "", OpenRecent(p.clone())));
-            }
-            file.push(it("Clear recent files", "", ClearRecent));
+            let mut recent: Vec<_> = s
+                .recent
+                .iter()
+                .take(8)
+                .map(|p| {
+                    let name = Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
+                    it(&name, OpenRecent(p.clone()))
+                })
+                .collect();
+            recent.push(sep());
+            recent.push(it("Clear recent files", ClearRecent));
+            file.push(more("Open recent", recent));
         }
-        file.push(sep());
-        file.push(it("Exit", "", Exit));
+        file.extend([
+            sep(),
+            it("Save", Save),
+            it("Save as...", SaveAs),
+            it("Reload from disk", Reload),
+            sep(),
+            it("Print...", Print),
+            it("Save as PDF...", SavePdf),
+            sep(),
+            it("Close tab", CloseTab),
+            it("Exit", Exit),
+        ]);
 
         let edit = vec![
-            it("Undo", "Ctrl+Z", Undo),
-            it("Redo", "Ctrl+Y", Redo),
+            it("Undo", Undo),
+            it("Redo", Redo),
             sep(),
-            it("Cut", "Ctrl+X", Cut),
-            it("Copy", "Ctrl+C", Copy),
-            it("Paste", "Ctrl+V", Paste),
-            it("Select all", "Ctrl+A", SelectAll),
+            it("Cut", Cut),
+            it("Copy", Copy),
+            it("Paste", Paste),
+            it("Select all", SelectAll),
+            more("Multiple carets", vec![
+                it("Add next match to selection", AddNext),
+                it("Add caret above", CaretAbove),
+                it("Add caret below", CaretBelow),
+                it("Single caret", ClearCarets),
+            ]),
             sep(),
-            it("Indent", "Tab", Indent),
-            it("Outdent", "Shift+Tab", Outdent),
-            it("Toggle comment", "Ctrl+Q", Comment),
-            it("Upper case", "Ctrl+Shift+U", Upper),
-            it("Lower case", "Ctrl+U", Lower),
-            it("Title case", "", Title),
+            it("Indent", Indent),
+            it("Outdent", Outdent),
+            it("Toggle comment", Comment),
+            it("Complete word", Complete),
+            more("Change case", vec![
+                it("Upper case", Upper),
+                it("Lower case", Lower),
+                it("Title case", Title),
+            ]),
             sep(),
-            it("Duplicate line", "Ctrl+D", Dup),
-            it("Delete line", "Ctrl+L", DelLine),
-            it("Move line up", "Alt+Up", MoveUp),
-            it("Move line down", "Alt+Down", MoveDown),
-            it("Join lines", "Ctrl+J", Join),
+            more("Lines", vec![
+                it("Duplicate line", Dup),
+                it("Delete line", DelLine),
+                it("Move line up", MoveUp),
+                it("Move line down", MoveDown),
+                it("Join lines", Join),
+                it("Split long lines at 80", SplitLong),
+                sep(),
+                it("Remove duplicate lines", Dedup),
+                it("Remove empty lines", RemoveEmpty),
+                it("Trim trailing spaces", Trim),
+            ]),
+            more("Sort lines", vec![
+                it("Ascending", Sort(0)),
+                it("Descending", Sort(1)),
+                it("Ignoring case", Sort(2)),
+                it("Numerically", Sort(3)),
+                it("By length", Sort(4)),
+                it("Reverse order", Sort(5)),
+            ]),
+            more("Line endings", vec![
+                ck("Windows (CRLF)", t.eol == Eol::Crlf, ConvertEol(Eol::Crlf)),
+                ck("Unix (LF)", t.eol == Eol::Lf, ConvertEol(Eol::Lf)),
+                ck("Old Mac (CR)", t.eol == Eol::Cr, ConvertEol(Eol::Cr)),
+            ]),
             sep(),
-            it("Add next match to selection", "Ctrl+Alt+D", AddNext),
-            it("Add caret above", "Ctrl+Alt+Up", CaretAbove),
-            it("Add caret below", "Ctrl+Alt+Down", CaretBelow),
-            it("Single caret", "Esc", ClearCarets),
+            ck("Read-only", t.readonly, ToggleReadonly),
         ];
         let search = vec![
-            it("Find...", "Ctrl+F", Find),
-            it("Find next", "F3", FindNext),
-            it("Find previous", "Shift+F3", FindPrev),
-            it("Replace...", "Ctrl+H", Replace),
-            it("Find in files...", "Ctrl+Shift+F", Files),
-            it("Go to line...", "Ctrl+G", Goto),
-            it("Function list...", "Ctrl+Alt+L", Outline),
-            it("Complete word", "Ctrl+Space", Complete),
+            it("Find...", Find),
+            it("Find next", FindNext),
+            it("Find previous", FindPrev),
+            it("Replace...", Replace),
+            it("Find in files...", Files),
             sep(),
-            it("Compare with next tab", "", Compare),
-            it("Clear comparison", "", ClearCompare),
-            it("Hex dump in new tab", "", HexDump),
-            it("Hex dump back to text", "", HexText),
+            it("Go to line...", Goto),
+            it("Function list...", Outline),
             sep(),
-            it("Toggle bookmark", "Ctrl+F2", BmToggle),
-            it("Next bookmark", "F2", BmNext),
-            it("Previous bookmark", "Shift+F2", BmPrev),
-            it("Clear bookmarks", "", BmClear),
-            it("Delete bookmarked lines", "", BmDelete),
-            it("Copy bookmarked lines", "", BmCopy),
+            more("Bookmarks", vec![
+                it("Toggle bookmark", BmToggle),
+                it("Next bookmark", BmNext),
+                it("Previous bookmark", BmPrev),
+                it("Clear bookmarks", BmClear),
+                sep(),
+                it("Copy bookmarked lines", BmCopy),
+                it("Delete bookmarked lines", BmDelete),
+            ]),
         ];
         let view = vec![
             ck("Word wrap", s.wrap, Wrap),
-            ck("Show spaces and tabs", s.show_ws, Whitespace),
-            ck("Show line endings", s.show_eol, Eols),
-            ck("Line numbers", s.line_numbers, LineNumbers),
-            ck("Highlight current line", s.hl_line, HlLine),
-            ck("Minimap", s.minimap, Minimap),
+            more("Show", vec![
+                ck("Spaces and tabs", s.show_ws, Whitespace),
+                ck("Line endings", s.show_eol, Eols),
+                ck("Line numbers", s.line_numbers, LineNumbers),
+                ck("Current line highlight", s.hl_line, HlLine),
+                ck("Minimap", s.minimap, Minimap),
+            ]),
+            more("Zoom", vec![
+                it("Zoom in", ZoomIn),
+                it("Zoom out", ZoomOut),
+                it("Reset zoom", ZoomReset),
+            ]),
+            more("Indentation", vec![
+                ck("Indent with spaces", indent.use_spaces, UseSpaces(true)),
+                ck("Indent with tabs", !indent.use_spaces, UseSpaces(false)),
+                sep(),
+                ck("Tab width 2", indent.width == 2, TabWidth(2)),
+                ck("Tab width 4", indent.width == 4, TabWidth(4)),
+                ck("Tab width 8", indent.width == 8, TabWidth(8)),
+            ]),
             sep(),
-            it("Zoom in", "Ctrl++", ZoomIn),
-            it("Zoom out", "Ctrl+-", ZoomOut),
-            it("Reset zoom", "Ctrl+0", ZoomReset),
-            sep(),
-            it("Fold all", "", FoldAll),
-            it("Unfold all", "", UnfoldAll),
+            it("Fold all", FoldAll),
+            it("Unfold all", UnfoldAll),
         ];
-        let mut enc = vec![
+        let legacy = encoding::legacy_choices();
+        let others = legacy.iter().map(|&(name, e)| ck(name, t.enc == Enc::Legacy(e), SetEnc(Enc::Legacy(e)))).collect();
+        // Reopen the file from disk, reading it with another encoding (for a
+        // file that shows the wrong letters).
+        let reopen = [("UTF-8", Enc::Utf8), ("UTF-16 LE", Enc::Utf16Le), ("UTF-16 BE", Enc::Utf16Be)]
+            .into_iter()
+            .chain(legacy.iter().map(|&(name, e)| (name, Enc::Legacy(e))))
+            .map(|(name, e)| it(name, ReopenEnc(e)))
+            .collect();
+        let enc = vec![
             ck("UTF-8", t.enc == Enc::Utf8, SetEnc(Enc::Utf8)),
             ck("UTF-8 with BOM", t.enc == Enc::Utf8Bom, SetEnc(Enc::Utf8Bom)),
             ck("UTF-16 LE", t.enc == Enc::Utf16Le, SetEnc(Enc::Utf16Le)),
             ck("UTF-16 BE", t.enc == Enc::Utf16Be, SetEnc(Enc::Utf16Be)),
+            more("Other encodings", others),
+            sep(),
+            more("Reopen with encoding", reopen),
         ];
-        for (name, e) in encoding::legacy_choices() {
-            enc.push(ck(name, t.enc == Enc::Legacy(e), SetEnc(Enc::Legacy(e))));
-        }
-        enc.push(sep());
-        enc.push(ck("Windows (CRLF)", t.eol == Eol::Crlf, ConvertEol(Eol::Crlf)));
-        enc.push(ck("Unix (LF)", t.eol == Eol::Lf, ConvertEol(Eol::Lf)));
-        enc.push(ck("Old Mac (CR)", t.eol == Eol::Cr, ConvertEol(Eol::Cr)));
-        enc.push(sep());
-        // Reopen the file from disk, reading it with another encoding (for a
-        // file that shows the wrong letters).
-        for (name, e) in [
-            ("UTF-8", Enc::Utf8),
-            ("UTF-16 LE", Enc::Utf16Le),
-            ("UTF-16 BE", Enc::Utf16Be),
-        ] {
-            enc.push(it(&format!("Reopen with {name}"), "", ReopenEnc(e)));
-        }
-        for (name, e) in encoding::legacy_choices() {
-            enc.push(it(&format!("Reopen with {name}"), "", ReopenEnc(Enc::Legacy(e))));
-        }
 
         let langs: Vec<MenuItem<Message>> = lang::names()
             .into_iter()
@@ -2511,66 +2796,79 @@ impl App {
             .collect();
 
         let settings_menu = vec![
-            ck("Indent with spaces", s.use_spaces, UseSpaces(true)),
-            ck("Indent with tabs", !s.use_spaces, UseSpaces(false)),
-            sep(),
-            ck("Tab width 2", s.tab_width == 2, TabWidth(2)),
-            ck("Tab width 4", s.tab_width == 4, TabWidth(4)),
-            ck("Tab width 8", s.tab_width == 8, TabWidth(8)),
-            sep(),
-            ck("Auto-close brackets and quotes", s.auto_close, AutoClose),
-            ck("Auto-indent", s.auto_indent, AutoIndent),
+            it("Preferences...", Preferences),
+            it("Keyboard shortcuts...", Shortcuts),
         ];
         let tools = vec![
-            it("Sort lines ascending", "", Sort(0)),
-            it("Sort lines descending", "", Sort(1)),
-            it("Sort ignoring case", "", Sort(2)),
-            it("Sort numerically", "", Sort(3)),
-            it("Sort by length", "", Sort(4)),
-            it("Reverse line order", "", Sort(5)),
+            it("Compare with next tab", Compare),
+            it("Clear comparison", ClearCompare),
             sep(),
-            it("Remove duplicate lines", "", Dedup),
-            it("Remove empty lines", "", RemoveEmpty),
-            it("Trim trailing spaces", "", Trim),
-            it("Split long lines at 80", "", SplitLong),
+            it("Hex dump in new tab", HexDump),
+            it("Hex dump back to text", HexText),
         ];
         let mut window = vec![
-            it("Next tab", "Ctrl+Tab", NextTab),
-            it("Previous tab", "Ctrl+Shift+Tab", PrevTab),
-            it("Move tab left", "", MoveTabLeft),
-            it("Move tab right", "", MoveTabRight),
+            it("Next tab", NextTab),
+            it("Previous tab", PrevTab),
+            it("Move tab left", MoveTabLeft),
+            it("Move tab right", MoveTabRight),
             sep(),
         ];
         for (i, tab) in self.tabs.iter().enumerate() {
-            window.push(MenuItem::check(tab.name(), i == self.active, Message::SelectTab(i)));
+            window.push(MenuItem::check(tab.name(), i == self.active && !self.prefs_front, Message::SelectTab(i)));
         }
-        let help = vec![it("Keyboard shortcuts", "", Shortcuts), it("About Whisker", "", About)];
+        if self.prefs.is_some() {
+            window.push(MenuItem::check("Preferences", self.prefs_front, Message::SelectPrefs));
+        }
+        let help = vec![it("Check for updates...", CheckUpdates), sep(), it("About Whisker", About)];
 
+        let mut menus = vec![
+            ("File".into(), file),
+            ("Edit".into(), edit),
+            ("Search".into(), search),
+            ("View".into(), view),
+            ("Encoding".into(), enc),
+            ("Language".into(), langs),
+            ("Tools".into(), tools),
+            ("Settings".into(), settings_menu),
+            ("Window".into(), window),
+            ("Help".into(), help),
+        ];
+        if self.prefs_front {
+            for (_, items) in &mut menus {
+                menu_bar::disable(items, &|m| matches!(m, Message::Cmd(c) if c.needs_file()));
+            }
+        }
         menu_bar::menu_bar(
-            vec![
-                ("File".into(), file),
-                ("Edit".into(), edit),
-                ("Search".into(), search),
-                ("View".into(), view),
-                ("Encoding".into(), enc),
-                ("Language".into(), langs),
-                ("Settings".into(), settings_menu),
-                ("Tools".into(), tools),
-                ("Window".into(), window),
-                ("Help".into(), help),
-            ],
+            menus,
             self.menu,
             Message::Menu,
+            self.submenu,
+            Message::SubMenu,
+            self.window,
         )
     }
 
+    /// Files dragged in from the file manager open in new tabs.
+    fn drop_area<'a>(&self, content: Element<'a, Message>) -> Element<'a, Message> {
+        let body = container(content).width(Length::Fill).height(Length::Fill);
+        widget::dnd_destination(body, vec!["text/uri-list".into()])
+            .on_finish(|_mime, data, _action, _x, _y| Message::Dropped(data))
+            .into()
+    }
+
+    /// The place of the front tab in the strip, and the number of tabs.
+    fn front_tab(&self) -> (usize, usize) {
+        let n = self.tabs.len() + usize::from(self.prefs.is_some());
+        (if self.prefs_front { n.saturating_sub(1) } else { self.active }, n)
+    }
+
     fn tab_strip(&self) -> Element<'_, Message> {
-        let mut r = row::with_capacity(self.tabs.len()).spacing(2).align_y(Alignment::Center).padding([2, 8]);
+        let mut r = row::with_capacity(self.tabs.len() + 1).spacing(2).align_y(Alignment::Center).padding([2, 0]);
         for (i, t) in self.tabs.iter().enumerate() {
             let dot = if t.buf.is_modified() { "\u{25CF} " } else { "" };
-            // The button fires on release, so the press is read from an area
-            // inside it (the button hands its content the event first).
-            let title = widget::mouse_area(text::body(format!("{dot}{}", t.name()))).on_press(Message::ArmDrag(i));
+            // The title takes the press, to select the tab and start a drag. The
+            // button covers the padding around it, and the keyboard.
+            let title = widget::mouse_area(text::body(format!("{dot}{}", short_name(&t.name()))).wrapping(cosmic::iced::core::text::Wrapping::None)).on_press(Message::ArmDrag(i));
             let label = row::with_capacity(2)
                 .spacing(6)
                 .align_y(Alignment::Center)
@@ -2581,14 +2879,58 @@ impl App {
                         .padding(2)
                         .on_press(Message::CloseTab(i)),
                 );
-            let b = button::custom(label).padding([4, 8]).class(lapin_ux_ui::nav_item(i == self.active)).on_press(Message::SelectTab(i));
+            let b = button::custom(label).padding([4, 8]).class(lapin_ux_ui::nav_item(i == self.active && !self.prefs_front)).on_press(Message::SelectTab(i));
             let mut area = widget::mouse_area(b).on_middle_press(Message::CloseTab(i));
             if self.drag_tab.is_some() {
                 area = area.on_enter(Message::DragOver(i));
             }
             r = r.push(area);
         }
-        lapin_ux_ui::a11y::group("Open files", r)
+        if self.prefs.is_some() {
+            let label = row::with_capacity(2).spacing(6).align_y(Alignment::Center).push(text::body("Preferences")).push(
+                button::icon(widget::icon::from_name("window-close-symbolic").size(12))
+                    .name("Close Preferences")
+                    .padding(2)
+                    .on_press(Message::ClosePrefs),
+            );
+            let b = button::custom(label).padding([4, 8]).class(lapin_ux_ui::nav_item(self.prefs_front)).on_press(Message::SelectPrefs);
+            r = r.push(widget::mouse_area(b).on_middle_press(Message::ClosePrefs));
+        }
+        // More tabs than fit: they scroll, and "New tab" stays in view.
+        let bar = cosmic::iced::widget::scrollable::Scrollbar::new().width(3).scroller_width(3);
+        let tabs = widget::scrollable(r).id(self.tabs_id.clone()).direction(cosmic::iced::widget::scrollable::Direction::Horizontal(bar)).width(Length::Shrink);
+        let tabs = widget::mouse_area(tabs).on_scroll(|d| {
+            use cosmic::iced::mouse::ScrollDelta::{Lines, Pixels};
+            Message::TabScroll(match d {
+                Lines { x, y } => -(x + y) * 60.0,
+                Pixels { x, y } => -(x + y),
+            })
+        });
+        let new = button::icon(widget::icon::from_name("list-add-symbolic").size(14)).name("New tab").padding(4).on_press(Message::Cmd(Cmd::New));
+        // The window margins (8 + 8), the padding of the strip and the button.
+        let tabs = container(tabs).max_width((self.window.width - 66.0).max(60.0));
+        let strip = row::with_capacity(2).spacing(4).padding([0, 8]).align_y(Alignment::Center).push(tabs).push(new);
+        lapin_ux_ui::a11y::group("Open tabs", strip)
+    }
+
+    /// A row of a panel: the fields, the buttons and "Close". In a narrow window
+    /// the buttons go below the fields and wrap.
+    fn bar<'a>(&self, fields: Vec<Element<'a, Message>>, buttons: Vec<Element<'a, Message>>, close: Option<&'static str>) -> Element<'a, Message> {
+        let line = |v| row::with_children(v).spacing(4).align_y(Alignment::Center);
+        let close = close.map(|name| button::icon(widget::icon::from_name("window-close-symbolic").size(14)).name(name).on_press(Message::ClosePanel));
+        if fields.is_empty() {
+            return line(vec![container(line(buttons).wrap()).width(Length::Fill).into()]).push_maybe(close).into();
+        }
+        if self.window.width < NARROW {
+            let top = line(fields).push_maybe(close);
+            return column::with_capacity(2).spacing(4).push(top).push(line(buttons).wrap()).into();
+        }
+        line(fields.into_iter().chain(buttons).collect()).push_maybe(close).into()
+    }
+
+    /// The height of a list in a panel, so that the text keeps most of the window.
+    fn list_height(&self, most: f32) -> Length {
+        Length::Fixed((self.window.height * 0.3).min(most))
     }
 
     fn toggle(label: &'static str, name: &'static str, on: bool, m: Message) -> Element<'static, Message> {
@@ -2606,26 +2948,27 @@ impl App {
                     .on_input(Message::FindText)
                     .on_submit(|_| Message::FindNext)
                     .width(Length::Fill);
-                let top = row::with_capacity(8)
-                    .spacing(4)
-                    .align_y(Alignment::Center)
-                    .push(find)
-                    .push(button::standard("Previous").on_press(Message::FindPrev))
-                    .push(button::standard("Next").on_press(Message::FindNext))
-                    .push(Self::toggle("Aa", "Match case", self.q.match_case, Message::ToggleCase))
-                    .push(Self::toggle("W", "Whole word", self.q.whole_word, Message::ToggleWord))
-                    .push(Self::toggle(".*", "Regular expression", self.q.regex, Message::ToggleRegex))
-                    .push(button::icon(widget::icon::from_name("window-close-symbolic").size(14)).name("Close search").on_press(Message::ClosePanel));
-                c = c.push(top);
+                c = c.push(self.bar(
+                    vec![find.into()],
+                    vec![
+                        button::standard("Previous").on_press(Message::FindPrev).into(),
+                        button::standard("Next").on_press(Message::FindNext).into(),
+                        Self::toggle("Aa", "Match case", self.q.match_case, Message::ToggleCase),
+                        Self::toggle("W", "Whole word", self.q.whole_word, Message::ToggleWord),
+                        Self::toggle(".*", "Regular expression", self.q.regex, Message::ToggleRegex),
+                    ],
+                    Some("Close search"),
+                ));
                 if self.panel == Panel::Replace {
-                    c = c.push(
-                        row::with_capacity(3)
-                            .spacing(4)
-                            .align_y(Alignment::Center)
-                            .push(widget::text_input("Replace with", &self.repl).on_input(Message::ReplText).on_submit(|_| Message::ReplaceOne).width(Length::Fill))
-                            .push(button::standard("Replace").on_press(Message::ReplaceOne))
-                            .push(button::standard("Replace all").on_press(Message::ReplaceAll)),
-                    );
+                    let with = widget::text_input("Replace with", &self.repl).on_input(Message::ReplText).on_submit(|_| Message::ReplaceOne).width(Length::Fill);
+                    c = c.push(self.bar(
+                        vec![with.into()],
+                        vec![
+                            button::standard("Replace").on_press(Message::ReplaceOne).into(),
+                            button::standard("Replace all").on_press(Message::ReplaceAll).into(),
+                        ],
+                        None,
+                    ));
                 }
             }
             Panel::Goto => {
@@ -2645,23 +2988,22 @@ impl App {
                 );
             }
             Panel::Files => {
-                c = c.push(
-                    row::with_capacity(5)
-                        .spacing(4)
-                        .align_y(Alignment::Center)
-                        .push(
-                            widget::text_input("Find in the folder of this file", &self.q.text)
-                                .id(self.files_id.clone())
-                                .on_input(Message::FindText)
-                                .on_submit(|_| Message::FilesRun)
-                                .width(Length::Fill),
-                        )
-                        .push(widget::text_input("Files, e.g. *.rs", &self.files_filter).on_input(Message::FilesFilter).on_submit(|_| Message::FilesRun).width(160))
-                        .push(Self::toggle("Aa", "Match case", self.q.match_case, Message::ToggleCase))
-                        .push(Self::toggle(".*", "Regular expression", self.q.regex, Message::ToggleRegex))
-                        .push(button::suggested("Search").on_press(Message::FilesRun))
-                        .push(button::icon(widget::icon::from_name("window-close-symbolic").size(14)).name("Close").on_press(Message::ClosePanel)),
-                );
+                let what = widget::text_input("Find in the folder of this file", &self.q.text)
+                    .id(self.files_id.clone())
+                    .on_input(Message::FindText)
+                    .on_submit(|_| Message::FilesRun)
+                    .width(Length::Fill);
+                let width = if self.window.width < NARROW { 110.0 } else { 160.0 };
+                let which = widget::text_input("Files, e.g. *.rs", &self.files_filter).on_input(Message::FilesFilter).on_submit(|_| Message::FilesRun).width(width);
+                c = c.push(self.bar(
+                    vec![what.into(), which.into()],
+                    vec![
+                        Self::toggle("Aa", "Match case", self.q.match_case, Message::ToggleCase),
+                        Self::toggle(".*", "Regular expression", self.q.regex, Message::ToggleRegex),
+                        button::suggested("Search").on_press(Message::FilesRun).into(),
+                    ],
+                    Some("Close"),
+                ));
                 if !self.hits.is_empty() {
                     let mut list = column::with_capacity(self.hits.len()).spacing(1);
                     for (i, h) in self.hits.iter().enumerate().take(200) {
@@ -2674,23 +3016,21 @@ impl App {
                                 .on_press(Message::OpenHit(i)),
                         );
                     }
-                    c = c.push(widget::scrollable(list).height(Length::Fixed(160.0)));
+                    c = c.push(widget::scrollable(list).height(self.list_height(160.0)));
                 }
             }
             Panel::Complete => {
                 let t = &self.tabs[self.active];
                 let (_, prefix) = complete_prefix(t);
                 let words = outline::completions(&t.buf.text(), &prefix, &t.lang, 12);
-                let mut r = row::with_capacity(words.len() + 2).spacing(4).align_y(Alignment::Center);
+                let mut r: Vec<Element<'_, Message>> = Vec::with_capacity(words.len());
                 if words.is_empty() {
-                    r = r.push(text::body("No suggestions. Type a few letters first."));
+                    r.push(text::body("No suggestions. Type a few letters first.").into());
                 }
                 for w in words {
-                    r = r.push(button::standard(w.clone()).on_press(Message::CompletePick(w)));
+                    r.push(button::standard(w.clone()).on_press(Message::CompletePick(w)).into());
                 }
-                r = r.push(widget::Space::new().width(Length::Fill));
-                r = r.push(button::icon(widget::icon::from_name("window-close-symbolic").size(14)).name("Close").on_press(Message::ClosePanel));
-                c = c.push(r);
+                c = c.push(self.bar(Vec::new(), r, Some("Close")));
             }
             Panel::Outline => {
                 let t = &self.tabs[self.active];
@@ -2716,34 +3056,28 @@ impl App {
                                 .on_press(Message::OutlineJump(s.line)),
                         );
                     }
-                    c = c.push(widget::scrollable(list).height(Length::Fixed(200.0)));
+                    c = c.push(widget::scrollable(list).height(self.list_height(200.0)));
                 }
             }
         }
         if self.panel == Panel::Print {
-            let mut r = row::with_capacity(self.printers.len() + 6).spacing(4).align_y(Alignment::Center);
+            let mut r: Vec<Element<'_, Message>> = Vec::with_capacity(self.printers.len() + 6);
             if self.printers.is_empty() {
-                r = r.push(text::body("No printer found. You can still save a PDF."));
+                r.push(text::body("No printer found. You can still save a PDF.").into());
             } else {
-                r = r.push(text::body("Printer"));
+                r.push(text::body("Printer").into());
                 for p in &self.printers {
                     let on = self.printer.as_deref() == Some(p.as_str());
-                    r = r.push(
-                        button::custom(text::body(p.clone())).padding([4, 8]).class(lapin_ux_ui::nav_item(on)).on_press(Message::PickPrinter(p.clone())),
-                    );
+                    r.push(button::custom(text::body(p.clone())).padding([4, 8]).class(lapin_ux_ui::nav_item(on)).on_press(Message::PickPrinter(p.clone())).into());
                 }
-                r = r
-                    .push(text::body("Copies"))
-                    .push(button::standard("-").name("Fewer copies").on_press(Message::Copies(-1)))
-                    .push(text::body(self.copies.to_string()))
-                    .push(button::standard("+").name("More copies").on_press(Message::Copies(1)))
-                    .push(button::suggested("Print").on_press(Message::PrintRun));
+                r.push(text::body("Copies").into());
+                r.push(button::standard("-").name("Fewer copies").on_press(Message::Copies(-1)).into());
+                r.push(text::body(self.copies.to_string()).into());
+                r.push(button::standard("+").name("More copies").on_press(Message::Copies(1)).into());
+                r.push(button::suggested("Print").on_press(Message::PrintRun).into());
             }
-            r = r
-                .push(widget::Space::new().width(Length::Fill))
-                .push(button::standard("Save as PDF...").on_press(Message::Cmd(Cmd::SavePdf)))
-                .push(button::icon(widget::icon::from_name("window-close-symbolic").size(14)).name("Close").on_press(Message::ClosePanel));
-            c = c.push(r);
+            r.push(button::standard("Save as PDF...").on_press(Message::Cmd(Cmd::SavePdf)).into());
+            c = c.push(self.bar(Vec::new(), r, Some("Close")));
         }
         Some(lapin_ux_ui::a11y::group("Search", c))
     }
@@ -2755,20 +3089,39 @@ impl App {
         if t.buf.has_selection() {
             left.push_str(&format!("   Sel {}", t.buf.selected_chars()));
         }
-        left.push_str(&format!("   {} chars, {} lines", t.buf.len_chars(), t.buf.line_count()));
+        let narrow = self.window.width < NARROW;
+        if !narrow {
+            left.push_str(&format!("   {} chars, {} lines", t.buf.len_chars(), t.buf.line_count()));
+        }
         let mut right = format!("{}   {}   {}   {}", eol_short(t.eol), t.enc.label(), t.lang, if self.overwrite { "OVR" } else { "INS" });
+        if narrow {
+            right = format!("{}   {}", t.enc.label(), t.lang);
+        }
         if t.readonly {
             right = format!("Read-only   {right}");
         }
-        let r = row::with_capacity(3)
+        let mut r = row::with_capacity(4)
             .spacing(16)
             .padding([3, 10])
             .align_y(Alignment::Center)
             .push(text::caption(left))
             .push(container(text::caption(self.status.clone())).width(Length::Fill))
             .push(text::caption(right));
+        if let update::State::Newer(v, _) = &self.update {
+            r = r.push(button::custom(text::caption(if narrow { "Update".to_string() } else { format!("Whisker {v} is available") })).padding([0, 6]).class(lapin_ux_ui::nav_item(true)).on_press(Message::PrefsPage(PrefPage::Updates)));
+        }
         lapin_ux_ui::a11y::group("Status bar", r)
     }
+}
+
+/// A file name for a tab. A long one loses its middle, so the type stays.
+fn short_name(name: &str) -> String {
+    let c: Vec<char> = name.chars().collect();
+    if c.len() <= 30 {
+        return name.to_string();
+    }
+    let (start, end): (String, String) = (c[..18].iter().collect(), c[c.len() - 10..].iter().collect());
+    format!("{start}\u{2026}{end}")
 }
 
 fn main() -> cosmic::iced::Result {
@@ -2779,7 +3132,7 @@ fn main() -> cosmic::iced::Result {
         .init();
     let files: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
     let settings = AppSettings::default()
-        .size(Size::new(1000.0, 700.0))
-        .size_limits(cosmic::iced::Limits::NONE.min_width(520.0).min_height(320.0));
+        .size(START_SIZE)
+        .size_limits(cosmic::iced::Limits::NONE.min_width(360.0).min_height(300.0));
     cosmic::app::run::<App>(settings, files)
 }

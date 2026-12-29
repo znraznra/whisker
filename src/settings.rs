@@ -17,6 +17,12 @@ pub const MAX_RECENT: usize = 12;
 #[serde(default)]
 pub struct Settings {
     pub font_size: f32,
+    /// Colour scheme name; empty follows the system light/dark choice.
+    pub scheme: String,
+    /// Editor font family; empty uses the system monospace font.
+    pub font_family: String,
+    /// Line height as a multiple of the font size.
+    pub line_height: f32,
     pub wrap: bool,
     pub show_ws: bool,
     pub show_eol: bool,
@@ -37,6 +43,11 @@ pub struct Settings {
     pub commands: Vec<String>,
     /// Colour overrides by token class (hex like #aabbcc).
     pub styles: std::collections::BTreeMap<String, String>,
+    /// Keyboard shortcuts the user changed: action id to its shortcuts (an
+    /// empty list means none). Anything missing uses the default.
+    pub keys: std::collections::BTreeMap<String, Vec<String>>,
+    /// Look for a new release each time the app starts.
+    pub check_updates: bool,
 }
 
 /// One recorded step of a macro.
@@ -59,6 +70,9 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             font_size: 14.0,
+            scheme: String::new(),
+            font_family: String::new(),
+            line_height: 1.4,
             wrap: false,
             show_ws: false,
             show_eol: false,
@@ -74,6 +88,8 @@ impl Default for Settings {
             macros: Vec::new(),
             commands: Vec::new(),
             styles: Default::default(),
+            keys: Default::default(),
+            check_updates: false,
         }
     }
 }
@@ -82,6 +98,7 @@ impl Settings {
     pub fn clamp(&mut self) {
         self.font_size = self.font_size.clamp(8.0, 48.0);
         self.tab_width = self.tab_width.clamp(1, 16);
+        self.line_height = if self.line_height.is_finite() { self.line_height.clamp(1.0, 2.5) } else { 1.4 };
     }
     pub fn add_recent(&mut self, p: &Path) {
         let s = p.to_string_lossy().into_owned();
